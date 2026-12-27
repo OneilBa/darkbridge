@@ -17,7 +17,16 @@ interface ClipJson {
   tracks: { n: string; p: string; t: number[]; v: number[][] }[];
 }
 
-let TEMPLATE: THREE.Object3D | null = null;
+export type BodyKind = "rpm" | "agent";
+
+interface Body {
+  scene: THREE.Object3D;
+  clips: Record<AnimName, THREE.AnimationClip>;
+}
+
+/** one template per character mesh; all of them share the Mixamo bone names, so
+ *  a single baked clip set drives any of them */
+const BODIES: Partial<Record<BodyKind, Body>> = {};
 let CLIPSET: Record<AnimName, THREE.AnimationClip> | null = null;
 
 function buildClips(): Record<AnimName, THREE.AnimationClip> {
@@ -57,10 +66,13 @@ function trimBelow(geo: THREE.BufferGeometry, y: number) {
   geo.computeBoundingSphere();
 }
 
-/** build the shared template (also used by the offline harness) */
-export function initActors(scene: THREE.Object3D, clips?: Record<AnimName, THREE.AnimationClip>) {
-  if (TEMPLATE) return;
-  TEMPLATE = scene;
+/** build a shared template (also used by the offline harness) */
+export function initActors(
+  scene: THREE.Object3D,
+  clips?: Record<AnimName, THREE.AnimationClip>,
+  kind: BodyKind = "rpm"
+) {
+  if (BODIES[kind]) return;
   scene.traverse((o) => {
     const m = o as THREE.Mesh;
     if (m.isMesh) {
@@ -70,20 +82,35 @@ export function initActors(scene: THREE.Object3D, clips?: Record<AnimName, THREE
       if (m.name === "Wolf3D_Outfit_Top") trimBelow(m.geometry, 0.97);
     }
   });
-  CLIPSET = clips ?? buildClips();
+  CLIPSET ??= clips ?? buildClips();
+  BODIES[kind] = { scene, clips: clips ?? CLIPSET };
 }
 
 export function actorsReady() {
-  return !!TEMPLATE && !!CLIPSET;
+  return !!BODIES.rpm && !!CLIPSET;
 }
 
 export async function preloadActors(): Promise<void> {
-  if (TEMPLATE) return;
+  if (BODIES.rpm) return;
   const loader = new GLTFLoader();
   const res = await fetch(avatarUrl);
   const buf = await res.arrayBuffer();
   const gltf = await new Promise<{ scene: THREE.Object3D }>((ok, bad) => loader.parse(buf, "", ok, bad));
-  initActors(gltf.scene);
+  initActors(gltf.scene, undefined, "rpm");
+
+  /* the second body lives in public/ so the single-file bundle stays small; if
+     it is missing (eg. the html was opened straight off disk) we simply do not
+     use it and every NPC falls back to the default body */
+  try {
+    const base = import.meta.env?.BASE_URL ?? "/";
+    const r2 = await fetch(`${base}agent.glb`);
+    if (!r2.ok) throw new Error(`agent.glb ${r2.status}`);
+    const buf2 = await r2.arrayBuffer();
+    const g2 = await new Promise<{ scene: THREE.Object3D }>((ok, bad) => loader.parse(buf2, "", ok, bad));
+    initActors(g2.scene, undefined, "agent");
+  } catch (err) {
+    console.warn("[actors] second body unavailable, using the default one only", err);
+  }
 }
 
 /* --------------------------- blob shadow --------------------------- */
@@ -156,6 +183,7 @@ const SHIRT: Record<string, string> = {
 
 export interface ActorOpts {
   kind: "inmate" | "guard";
+  body?: BodyKind;
   height?: number;
   build?: number;
   skin?: number;
@@ -182,6 +210,7 @@ export class Actor {
   lookTarget: THREE.Vector3 | null = null;
   onStep: ((a: Actor, jingle: boolean) => void) | null = null;
 
+  private clips: Record<AnimName, THREE.AnimationClip>;
   private mixer: THREE.AnimationMixer;
   private actions: Record<AnimName, THREE.AnimationAction>;
   private cur: AnimName = "idle";
@@ -205,9 +234,11 @@ export class Actor {
   private lookPitch = 0;
 
   constructor(o: ActorOpts) {
-    if (!TEMPLATE || !CLIPSET) throw new Error("actors not preloaded");
+    const body = BODIES[o.body === "agent" && BODIES.agent ? "agent" : "rpm"];
+    if (!body) throw new Error("actors not preloaded");
+    this.clips = body.clips;
     this.kind = o.kind;
-    this.body = cloneSkinned(TEMPLATE);
+    this.body = cloneSkinned(body.scene);
     this.root.add(this.body);
 
     /* the skin hex is treated as a tint against a mid "reference" skin so the
@@ -273,9 +304,9 @@ export class Actor {
 
     this.mixer = new THREE.AnimationMixer(this.body);
     this.actions = {
-      idle: this.mixer.clipAction(CLIPSET.idle),
-      walk: this.mixer.clipAction(CLIPSET.walk),
-      run: this.mixer.clipAction(CLIPSET.run),
+      idle: this.mixer.clipAction(this.clips.idle),
+      walk: this.mixer.clipAction(this.clips.walk),
+      run: this.mixer.clipAction(this.clips.run),
     };
     for (const a of Object.values(this.actions)) {
       a.setLoop(THREE.LoopRepeat, Infinity);
