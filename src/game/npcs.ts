@@ -37,6 +37,7 @@ export function populate(scene: THREE.Object3D, onStep: (p: Actor, jingle: boole
       build: 0.96 + ((i * 11) % 9) / 60,
       top: i % 3 === 1 ? SHIRTS[Math.floor(i / 3) % SHIRTS.length] : "orange",
       pants: PANTS[(i * 3) % PANTS.length],
+      variant: ((i * 7919) % 100) / 100,
       pose,
       ...extra,
     };

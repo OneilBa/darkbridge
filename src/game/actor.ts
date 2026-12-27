@@ -293,6 +293,9 @@ export class Actor {
     this.hipsRest.copy(this.bones.get("Hips")?.position ?? new THREE.Vector3());
     this.head = this.bones.get("Head") ?? null;
     if (this.head) {
+      /* a touch of head size variation so the crowd does not look cloned */
+      const v = ((o.variant ?? 0) % 1 + 1) % 1;
+      this.head.scale.setScalar(0.97 + v * 0.07);
       this.headP.position.set(0, 0.1, 0.06);
       this.head.add(this.headP);
     }
@@ -346,7 +349,7 @@ export class Actor {
     const table = this.poseKind === "sitCards" || this.poseKind === "sitWrite";
     const armX = table ? 0.3 : 0.45;
     const armZ = table ? 0.5 : 0.4;
-    const fore = table ? 1.1 : 0.9;
+    const fore = table ? 1.6 : 1.15;
     set("LeftArm", armX, 0, armZ);
     set("RightArm", armX, 0, -armZ);
     set("LeftForeArm", 0, 0, fore);
