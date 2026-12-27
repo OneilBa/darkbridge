@@ -14,6 +14,9 @@ type AnimName = "idle" | "walk" | "run";
 
 interface ClipJson {
   dur: number;
+  /** ground speed the cycle was authored for, m/s (feet stay planted if the
+   *  clip is played at speed / this) */
+  speed?: number;
   tracks: { n: string; p: string; t: number[]; v: number[][] }[];
 }
 
@@ -28,6 +31,8 @@ interface Body {
  *  a single baked clip set drives any of them */
 const BODIES: Partial<Record<BodyKind, Body>> = {};
 let CLIPSET: Record<AnimName, THREE.AnimationClip> | null = null;
+/** authored ground speed per clip, used to keep the feet from skating */
+const CLIP_SPEED: Partial<Record<AnimName, number>> = {};
 
 function buildClips(): Record<AnimName, THREE.AnimationClip> {
   const src = CLIPS as unknown as Record<AnimName, ClipJson>;
@@ -44,6 +49,7 @@ function buildClips(): Record<AnimName, THREE.AnimationClip> {
       else tracks.push(new THREE.VectorKeyframeTrack(`${tr.n}.position`, times, values));
     }
     out[name] = new THREE.AnimationClip(name, c.dur, tracks);
+    if (c.speed) CLIP_SPEED[name] = c.speed;
   }
   return out as Record<AnimName, THREE.AnimationClip>;
 }
@@ -523,8 +529,8 @@ export class Actor {
       this.play("idle", 0.3);
     }
     // keep the feet in step with the ground speed
-    if (this.cur === "walk") this.actions.walk.timeScale = THREE.MathUtils.clamp(this.curSpeed / 1.45, 0.55, 1.9);
-    if (this.cur === "run") this.actions.run.timeScale = THREE.MathUtils.clamp(this.curSpeed / 3.6, 0.7, 1.6);
+    if (this.cur === "walk") this.actions.walk.timeScale = THREE.MathUtils.clamp(this.curSpeed / (CLIP_SPEED.walk ?? 1.45), 0.55, 1.9);
+    if (this.cur === "run") this.actions.run.timeScale = THREE.MathUtils.clamp(this.curSpeed / (CLIP_SPEED.run ?? 3.6), 0.7, 1.6);
 
     this.mixer.update(this.seated ? dt * 0.35 : dt);
     if (this.seated) this.applySeat();
