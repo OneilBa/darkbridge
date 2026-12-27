@@ -35,6 +35,7 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
       top: (["orange", "orange", "orange", "white", "orange", "grey"] as const)[i % 6],
       pants: "orange",
       detail: "low",
+      variant: (i * 7 + 1) % 3,
       ...extra,
     };
     if (kind === "guard") {

@@ -110,10 +110,18 @@ export class PostFX {
   final: ShaderPass;
 
   constructor(private renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
-    this.composer = new EffectComposer(renderer);
+    const size = renderer.getSize(new THREE.Vector2());
+    // explicit MSAA target: the default composer target has no samples, which
+    // left every silhouette jaggies (what read as "pixelated" edges)
+    const rt = new THREE.WebGLRenderTarget(Math.max(1, size.x), Math.max(1, size.y), {
+      type: THREE.HalfFloatType,
+      samples: 4,
+    });
+    this.composer = new EffectComposer(renderer, rt);
     this.composer.renderTarget1.samples = 4;
     this.composer.renderTarget2.samples = 4;
-    const size = renderer.getSize(new THREE.Vector2());
+    this.composer.renderTarget1.texture.type = THREE.HalfFloatType;
+    this.composer.renderTarget2.texture.type = THREE.HalfFloatType;
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new UnrealBloomPass(size, 0.22, 0.55, 1.0);
     this.composer.addPass(this.bloom);
