@@ -905,6 +905,17 @@ export class Game {
     this.shake = 5.6;
     this.jump = 0;
     for (const l of this.hallLamps) l.light.intensity = 0;
+    /* the shock pushes the lens */
+    const fov0 = this.camera.fov;
+    void this.tween(0.28, (k) => {
+      this.camera.fov = fov0 - 9 * k;
+      this.camera.updateProjectionMatrix();
+    }, easeOut).then(() => {
+      void this.tween(2.4, (k) => {
+        this.camera.fov = fov0 - 9 + 9 * k;
+        this.camera.updateProjectionMatrix();
+      }, easeInOut);
+    });
     const rest = this.post.bloom.strength;
     this.post.bloom.strength = 0.72;
     void this.tween(2.6, (k) => (this.post.bloom.strength = 0.72 + (rest - 0.72) * k), easeOut);

@@ -33,6 +33,22 @@ function soft() {
   return softTex;
 }
 
+let skyTex: THREE.Texture | null = null;
+/** warm at the bottom, cold at the top: daylight seen through the hole */
+function skyGrad() {
+  if (!skyTex) {
+    skyTex = canvasTex(64, (c, s) => {
+      const g = c.createLinearGradient(0, s, 0, 0);
+      g.addColorStop(0, "rgba(255,247,231,1)");
+      g.addColorStop(0.45, "rgba(246,249,255,1)");
+      g.addColorStop(1, "rgba(214,230,255,1)");
+      c.fillStyle = g;
+      c.fillRect(0, 0, s, s);
+    });
+  }
+  return skyTex;
+}
+
 let puffTex: THREE.Texture | null = null;
 function puff() {
   if (!puffTex) {
@@ -271,7 +287,7 @@ export class Breach {
     const W = this.W;
     const H = this.H;
     /* the daylight waiting on the far side */
-    const plateMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    const plateMat = new THREE.MeshBasicMaterial({ map: skyGrad(), color: 0xffffff, toneMapped: false });
     plateMat.color.setRGB(2.6, 2.5, 2.2);
     const plate = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.06, H - 0.06), plateMat);
     plate.position.set(0, H / 2, 0.018);
@@ -462,7 +478,7 @@ export class Breach {
       const r = Math.random() * 1.7;
       s.s.position.set(Math.cos(a) * r * 1.3, 1.7 + Math.sin(a) * r, 0.4 + Math.random() * 0.9);
       s.s.scale.setScalar(1.4 + Math.random() * 1.6);
-      s.v.set((Math.random() - 0.5) * 1.4, 0.5 + Math.random() * 1.5, 1.4 + Math.random() * 3.2);
+      s.v.set((Math.random() - 0.5) * 1.2, 0.9 + Math.random() * 1.9, 1.1 + Math.random() * 2.2);
       s.max = 4.5 + Math.random() * 4;
       s.life = s.max + i * 0.06;
       s.size = 2.2 + Math.random() * 3.4;
@@ -562,7 +578,7 @@ export class Breach {
       s.v.multiplyScalar(1 - dt * 0.5);
       s.v.y += dt * 0.5;
       s.s.scale.setScalar((1.4 + s.size * Math.min(1, k * 1.6)) * (1 + k * 0.6));
-      (s.s.material as THREE.SpriteMaterial).opacity = 0.42 * Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k);
+      (s.s.material as THREE.SpriteMaterial).opacity = 0.33 * Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k);
     }
     for (const d of this.dust) {
       if (!d.s.visible) continue;
