@@ -7,10 +7,11 @@ import { Person } from "./person";
 import { AudioEngine } from "./audio";
 import { PostFX } from "./postfx";
 import { DigSite } from "./dig";
+import { Breach } from "./blast";
 import { FirstPersonHands } from "./hands";
 import { AABB, Interactable } from "./util";
 
-export type Phase = "title" | "black" | "blink" | "look" | "guard" | "dialogue" | "leave" | "timecard" | "play";
+export type Phase = "title" | "black" | "blink" | "look" | "guard" | "dialogue" | "leave" | "timecard" | "play" | "ending";
 
 export interface UIState {
   loading: boolean;
@@ -34,6 +35,8 @@ export interface UIState {
   /** jumpscare flash */
   jump: number;
   caught: boolean;
+  /** the wall came down: slow fade, then the title card */
+  ending: boolean;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -123,13 +126,17 @@ export class Game {
   private bathIt: Interactable | null = null;
   private digIt: Interactable | null = null;
   private doorIt: (Interactable & { api?: number }) | null = null;
-  private stage: "intro" | "chow" | "warn" | "dig" | "caught" = "intro";
+  private stage: "intro" | "chow" | "warn" | "dig" | "caught" | "blast" = "intro";
   private digging = false;
   private noise = 0;
   private alarm = 0;
   private jump = 0;
   private shake = 0;
   private lookAt: THREE.Vector3 | null = null;
+  private lookRate = 7;
+  private locking = false;
+  private breach!: Breach;
+  private hallLamps: { light: THREE.Light; base: number }[] = [];
   private patrolState: "hall" | "coming" | "checking" | "leaving" = "hall";
   private eating = false;
   private doorUnlocked = false;
@@ -210,6 +217,14 @@ export class Game {
     this.patrolGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xd8a47c, height: 0.99, detail: "low" });
     this.catchGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xb07a52, height: 1.07, detail: "low" });
 
+    /* -------- the far wall of the hall, rigged -------- */
+    this.breach = new Breach(this.assets, { x: -21.945, z: 3.6 });
+    this.breach.onCollapse = () => this.audio.crumble(this.breach.hole);
+    this.scene.add(this.breach.group);
+    for (const l of [...this.world.pointLights, ...this.world.hallShadowLights]) {
+      this.hallLamps.push({ light: l, base: l.intensity });
+    }
+
     /* -------- first-person arms + the wall -------- */
     this.hands = new FirstPersonHands(this.assets);
     this.camera.add(this.hands.group);
@@ -288,6 +303,16 @@ export class Game {
           this.world.setCellLight(0.12);
         } else if (skip === "guard") {
           void this.runIntro(true);
+        } else if (skip === "blast") {
+          this.stage = "chow";
+          this.enterPlay();
+          this.pos.set(-6.0, 0, 6.5);
+          this.yaw = Math.PI / 2;
+          this.later(900, () => void this.blastEnding());
+        } else if (skip === "dig") {
+          this.stage = "chow";
+          this.enterPlay();
+          this.later(900, () => void this.guardWarns());
         }
         const cam = q.get("cam");
         if (cam) {
@@ -409,6 +434,7 @@ export class Game {
   }
 
   private applyLook(dx: number, dy: number) {
+    if (this.locking) return;
     if (this.mode === "lying") {
       if (this.phase === "black" || this.phase === "blink" || this.phase === "timecard") return;
       this.phi = Math.max(-1.55, Math.min(1.55, this.phi - dx));
@@ -581,7 +607,7 @@ export class Game {
     if (this.stage !== "chow") return;
     this.ui({ subtitle: null });
     this.markStep(1, true);
-    void this.guardWarns();
+    this.later(700, () => void this.blastEnding());
   }
 
   /** the cop crosses the hall and leans on the table */
@@ -812,6 +838,163 @@ export class Game {
       { x: 0.4, z: 2.9, wait: 3.0 },
       { x: 5.2, z: 1.4, wait: 1.6 },
     ], true);
+  }
+
+  /* --------------------------- the way out --------------------------- */
+
+  /**
+   * Chow is eaten. He turns to the far wall of the mess hall, the lamps stutter,
+   * the wall comes down, and he runs at the daylight through it.
+   */
+  private async blastEnding() {
+    if (this.stage === "blast" || this.stage === "caught") return;
+    try {
+      await this.endingBody();
+    } catch (e) {
+      // never leave the player locked in a half-played cutscene
+      console.error(e);
+      this.locking = false;
+      this.fade = 1;
+      this.ui({ ending: true });
+    }
+  }
+
+  private async endingBody() {
+    const a = this.audio;
+    this.stage = "blast";
+    this.locking = true;
+    this.keys.clear();
+    this.vel.set(0, 0);
+    this.markerTo(null);
+    this.delIt(this.bathIt);
+    this.delIt(this.digIt);
+    this.ui({
+      objective: null, prompt: null, promptHold: false, subtitle: null, hint: null,
+      dig: null, notice: null, card: false,
+    });
+    this.setPhase("ending");
+    a.stopSpeech();
+    a.heartbeat(false);
+    a.setHum(0.32, 2.6);
+    a.setMuffle(5400, 1.6);
+    a.drone(9.0, 0.05);
+
+    /* he turns, all the way round, to the far wall */
+    this.lookRate = 1.15;
+    this.lookAt = this.breach.aim.clone();
+    await this.sleep(3.2);
+    if (this.stage !== "blast") return;
+
+    /* the lamps complain, then the room goes very quiet */
+    for (let i = 0; i < 5; i++) {
+      for (const l of this.hallLamps) l.light.intensity = l.base * (0.2 + Math.random() * 0.9);
+      await this.sleep(0.08 + Math.random() * 0.12);
+    }
+    for (const l of this.hallLamps) l.light.intensity = l.base * 0.3;
+    a.setMuffle(2200, 0.7);
+    this.shake = 0.4;
+    await this.sleep(0.85);
+    if (this.stage !== "blast") return;
+
+    /* the wall goes */
+    this.breach.detonate();
+    a.explosion(this.breach.hole);
+    a.setHum(0, 0.04);
+    a.setMuffle(700, 0.3);
+    a.setMaster(1, 0.05);
+    this.shake = 5.6;
+    this.jump = 0;
+    for (const l of this.hallLamps) l.light.intensity = 0;
+    /* the shock pushes the lens */
+    const fov0 = this.camera.fov;
+    void this.tween(0.28, (k) => {
+      this.camera.fov = fov0 - 9 * k;
+      this.camera.updateProjectionMatrix();
+    }, easeOut).then(() => {
+      void this.tween(2.4, (k) => {
+        this.camera.fov = fov0 - 9 + 9 * k;
+        this.camera.updateProjectionMatrix();
+      }, easeInOut);
+    });
+    const rest = this.post.bloom.strength;
+    this.post.bloom.strength = 0.72;
+    void this.tween(2.6, (k) => (this.post.bloom.strength = 0.72 + (rest - 0.72) * k), easeOut);
+
+    await this.sleep(0.55);
+    this.shake = 3.0;
+    if (this.stage !== "blast") return;
+    await this.sleep(2.0);
+    if (this.stage !== "blast") return;
+
+    /* and then he runs at the light */
+    await this.autoRun();
+    if (this.stage !== "blast") return;
+    this.ui({ ending: true });
+    await this.sleep(0.4);
+    a.setMaster(0.22, 5);
+    a.setMuffle(180, 5);
+    a.drone(9, 0.05);
+  }
+
+  /** scripted sprint out of the hall, straight at the hole */
+  private async autoRun() {
+    const b = this.breach;
+    const start = this.pos.clone();
+    const end = new THREE.Vector3(b.entry.x, 0, b.entry.z);
+    const wp = [
+      start.clone(),
+      new THREE.Vector3(start.x - 2.6, 0, start.z + 0.2),
+      new THREE.Vector3(end.x + 6.5, 0, end.z + 0.5),
+      end.clone(),
+    ];
+    const segs: number[] = [];
+    let total = 0;
+    for (let i = 1; i < wp.length; i++) {
+      const d = wp[i].distanceTo(wp[i - 1]);
+      segs.push(d);
+      total += d;
+    }
+    const at = (v: number) => {
+      let acc = 0;
+      for (let i = 0; i < segs.length; i++) {
+        if (acc + segs[i] >= v || i === segs.length - 1) {
+          const k = Math.max(0, Math.min(1, (v - acc) / (segs[i] || 1)));
+          return new THREE.Vector3().lerpVectors(wp[i], wp[i + 1], k);
+        }
+        acc += segs[i];
+      }
+      return wp[wp.length - 1].clone();
+    };
+
+    const dur = Math.max(2.6, total / 3.4);
+    this.lookRate = 6;
+    this.lookAt = b.hole.clone();
+    let stepAcc = 0;
+    let fading = false;
+    await this.tween(
+      dur,
+      (k) => {
+        const p = at(k * total);
+        const before = this.pos.clone();
+        this.pos.x = p.x;
+        this.pos.z = p.z;
+        this.resolve();
+        const moved = this.pos.distanceTo(before);
+        this.bob += moved * 6.8;
+        stepAcc += moved;
+        if (stepAcc > 0.82) {
+          stepAcc = 0;
+          this.audio.footstep(null, 1.2, false);
+        }
+        if (!fading && total * (1 - k) < 7.5) {
+          fading = true;
+          void this.tween(5.6, (j) => (this.fade = Math.min(1, j * 0.99)), easeInOut);
+        }
+      },
+      linear
+    );
+    /* hold on the light while the screen drains away */
+    await this.sleep(3.1);
   }
 
   /* ------------------------------ the bust ------------------------------ */
@@ -1319,14 +1502,16 @@ export class Game {
     this.guard.update(dt, this.time);
     for (const w of this.crowd.watchers) {
       const d = w.root.position.distanceTo(this.camera.position);
-      if (d < 8 && this.mode === "standing") {
+      if (this.stage === "blast") w.lookTarget = this.breach.aim;
+      else if (d < 8 && this.mode === "standing") {
         w.lookTarget = this.camera.position;
       } else w.lookTarget = null;
     }
+    this.breach.update(dt);
     this.farFlag += dt;
 
     // player
-    if (this.mode === "standing" && (this.phase === "play" || this.phase === "timecard") && this.stage !== "caught") {
+    if (this.mode === "standing" && (this.phase === "play" || this.phase === "timecard") && this.stage !== "caught" && this.stage !== "blast") {
       this.movePlayer(dt);
     }
     this.updateDuties(dt);
@@ -1382,6 +1567,7 @@ export class Game {
     u.uVignette.value = this.phase === "play" ? 0.5 : 0.62;
     u.uAlarm.value = this.alarm;
     u.uJump.value = this.jump;
+    u.uFlash.value = this.breach.flash;
     this.alarm = Math.max(0, this.alarm - dt * 0.15 * (this.stage === "caught" ? 0 : 1));
     this.jump = Math.max(0, this.jump - dt * 2.2);
     this.shake = Math.max(0, this.shake - dt * 2.6);
@@ -1486,7 +1672,7 @@ export class Game {
         let d = ty - this.yaw;
         while (d > Math.PI) d -= Math.PI * 2;
         while (d < -Math.PI) d += Math.PI * 2;
-        const k = Math.min(1, dt * 7);
+        const k = Math.min(1, dt * this.lookRate);
         this.yaw += d * k;
         this.pitch += (tp - this.pitch) * k;
       }

@@ -18,6 +18,7 @@ const initial: UIState = {
   alarm: 0,
   jump: 0,
   caught: false,
+  ending: false,
   promptHold: false,
 };
 
@@ -289,6 +290,36 @@ function CaughtScreen() {
   );
 }
 
+function ToBeContinued() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setOn(true), 300);
+    return () => window.clearTimeout(t);
+  }, []);
+  return (
+    <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black">
+      <div
+        className="text-[10px] uppercase text-white/25"
+        style={{ letterSpacing: "0.6em", opacity: on ? 1 : 0, transition: "opacity 3.4s ease-in-out" }}
+      >
+        Blackridge Correctional
+      </div>
+      <h2
+        className="mt-6 px-6 text-center text-2xl text-white/90 md:text-4xl"
+        style={{
+          fontFamily: "Georgia, serif",
+          letterSpacing: "0.24em",
+          opacity: on ? 1 : 0,
+          transition: "opacity 3.6s ease-in-out",
+          textShadow: "0 0 32px rgba(255,244,224,0.25)",
+        }}
+      >
+        TO BE CONTINUED...
+      </h2>
+    </div>
+  );
+}
+
 export default function App() {
   const mount = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -348,7 +379,7 @@ export default function App() {
       )}
 
       {/* skip prompt */}
-      <SkipPrompt active={cinematic} onComplete={skipCutscene} />
+      <SkipPrompt active={cinematic && ui.phase !== "ending"} onComplete={skipCutscene} />
 
       {/* time card */}
       {ui.title && (
@@ -416,6 +447,7 @@ export default function App() {
       )}
 
       {ui.caught && <CaughtScreen />}
+      {ui.ending && <ToBeContinued />}
 
       {/* notice */}
       <div
