@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Assets, labelTexture } from "./assets";
-import { AABB, Interactable, wbox, wplane, box, cyl, sphere, at, Batch } from "./util";
+import { AABB, Interactable, wbox, wplane, holePlane, box, cyl, sphere, at, Batch } from "./util";
 
 export const PERIOD = 3.8;
 export const HALL_Z = 15;
@@ -13,6 +13,7 @@ export interface Hooks {
   click: () => void;
   rattle: () => void;
   toggleLight: () => void;
+  cellDoor: () => void;
 }
 
 export interface World {
@@ -30,6 +31,14 @@ export interface World {
   cellLightLevel: number;
   cellLightOn: boolean;
   pointLights: THREE.PointLight[];
+  /** bathroom door: 0 = shut, 1 = swung open into the bathroom */
+  bathDoorOpen: number;
+  bathDoorPivot: THREE.Group;
+  setBathDoor: (open: number) => void;
+  /** face of the bathroom back wall the player digs through */
+  digWall: { center: THREE.Vector3; normal: THREE.Vector3; width: number; height: number };
+  /** cold dinner tray waiting on a mess-hall table */
+  trayPos: THREE.Vector3;
 }
 
 interface Ctx {
@@ -415,8 +424,35 @@ function playerCell(g: THREE.Group, A: Assets, ctx: Ctx, world: Partial<World>) 
   at(g, box(0.07, 0.05, 0.9, m.frame), 0.2, 2.05, -3.45);
   rect(0.12, 0.28, -4.6, -3.85);
   rect(0.12, 1.8, -3.05, -2.95);
+  /* ---------------- bathroom door (hangs on the far post) ---------------- */
+  const bdPivot = new THREE.Group();
+  bdPivot.position.set(0.2, 0, -3.05);
+  g.add(bdPivot);
+  const bdPanel = at(bdPivot, box(0.045, 1.99, 0.78, m.frame), 0, 0.995, -0.395);
+  bdPanel.castShadow = true;
+  at(bdPivot, box(0.05, 0.26, 0.72, m.steel), 0, 0.24, -0.395); // kick plate
+  at(bdPivot, box(0.052, 0.02, 0.42, m.steelBright, false), 0, 1.5, -0.52); // push bar
+  at(bdPivot, box(0.052, 0.02, 0.42, m.steelBright, false), 0, 0.72, -0.52);
+  at(bdPivot, cyl(0.017, 0.017, 0.1, m.steelBright, 10, false), -0.05, 1.02, -0.71).rotation.z = Math.PI / 2;
+  at(bdPivot, box(0.03, 0.16, 0.05, m.steelBright, false), -0.035, 1.06, -0.71);
+  // latch + hasp on the cell side, so "closing the door" has something to read
+  at(bdPivot, box(0.025, 0.09, 0.05, m.steel), -0.035, 1.34, -0.74);
+  at(bdPivot, box(0.02, 0.06, 0.16, m.steel), -0.032, 1.0, -0.16);
+  for (const y of [0.06, 1.93]) at(bdPivot, cyl(0.022, 0.022, 0.04, m.steel, 10, false), 0, y, -0.03);
+  const bdCol: AABB = { minX: 0.13, maxX: 0.27, minZ: -3.87, maxZ: -3.03 };
+  ctx.colliders.push(bdCol);
+  world.bathDoorPivot = bdPivot;
+  (world as unknown as { bdCol: AABB }).bdCol = bdCol;
+  // the wall he breaks through: tiled face between the shower and the toilet
+  world.digWall = {
+    center: new THREE.Vector3(0.95, 1.31, -4.575),
+    normal: new THREE.Vector3(0, 0, 1),
+    width: 0.6,
+    height: 0.92,
+  };
   // tiled walls (back + right) and floor
-  const tb = wplane(1.55, 2.7, m.tile, tileT);
+  // the tiled face, already punched where the break-through will be
+  const tb = holePlane(1.55, 2.7, { x: -0.075, y: -0.04, w: 0.56, h: 0.88 }, m.tile, tileT);
   at(g, tb, 1.025, 1.35, -4.594);
   const tr = wplane(1.55, 2.7, m.tile, tileT);
   tr.rotation.y = -Math.PI / 2;
@@ -538,7 +574,7 @@ function playerCell(g: THREE.Group, A: Assets, ctx: Ctx, world: Partial<World>) 
   world.doorPivot = pivot;
   world.lockPos = new THREE.Vector3(0.08, 1.0, 0.12);
   world.doorPos = new THREE.Vector3(0.5, 1.2, 0.0);
-  I.push({ pos: new THREE.Vector3(0.5, 1.2, -0.1), radius: 1.5, label: "Try the cell door", action: () => { ctx.hooks.rattle(); ctx.hooks.notice("Locked. You can't leave the cell yet."); } });
+  I.push({ pos: new THREE.Vector3(0.5, 1.2, -0.1), radius: 1.5, label: "Try the cell door", action: () => ctx.hooks.cellDoor() });
   // light switch
   at(g, box(0.012, 0.12, 0.07, m.plasticWhite, false), 1.795, 1.3, -0.6);
   at(g, box(0.02, 0.04, 0.025, m.black, false), 1.79, 1.3, -0.6);
@@ -554,7 +590,12 @@ function playerCell(g: THREE.Group, A: Assets, ctx: Ctx, world: Partial<World>) 
   rect(-1.9, -1.8, -4.7, 0);
   rect(1.8, 1.9, -4.7, 0);
   rect(-1.9, 1.9, -4.7, -4.6);
-  rect(-1.9, 1.9, -0.06, 0.2);
+  // front wall, split around the gate so the doorway can open
+  rect(-1.9, -1.0, -0.06, 0.2);
+  rect(1.0, 1.9, -0.06, 0.2);
+  const gateCol: AABB = { minX: -1.0, maxX: 1.0, minZ: -0.06, maxZ: 0.2 };
+  ctx.colliders.push(gateCol);
+  (world as unknown as { gateCol: AABB }).gateCol = gateCol;
 }
 
 /* ================================================================== */
@@ -629,6 +670,22 @@ function buildHall(g: THREE.Group, A: Assets, world: Partial<World>) {
     [12.5, 9.8, 0],
   ];
   for (const [x, z, r] of tablePos) at(g, table(A), x, 0, z, r);
+
+  /* -------- cold dinner tray sitting on the near table -------- */
+  const tray = new THREE.Group();
+  tray.position.set(-6.05, 0.8, 5.55);
+  tray.rotation.y = 0.1;
+  g.add(tray);
+  at(tray, box(0.4, 0.018, 0.29, new THREE.MeshStandardMaterial({ color: 0x6d7377, roughness: 0.32, metalness: 0.7 }), false), 0, 0.009, 0);
+  for (const sx of [-1, 1]) at(tray, box(0.012, 0.008, 0.29, m.steelBright, false), sx * 0.194, 0.02, 0);
+  // food: grey beans, a slab of something, a bread heel
+  at(tray, cyl(0.075, 0.075, 0.012, m.plasticWhite, 18, false), -0.09, 0.024, 0.02);
+  at(tray, sphere(0.066, 0.022, 0.066, new THREE.MeshStandardMaterial({ color: 0x6a5a3a, roughness: 0.85 }), 14, false), -0.09, 0.028, 0.02);
+  at(tray, box(0.13, 0.03, 0.11, new THREE.MeshStandardMaterial({ color: 0x8a4a34, roughness: 0.7 }), false), 0.09, 0.03, -0.03);
+  at(tray, box(0.085, 0.05, 0.07, new THREE.MeshStandardMaterial({ color: 0xc8a878, roughness: 0.9 }), false), 0.09, 0.04, 0.08);
+  // plastic spork + cup of water
+  at(tray, box(0.012, 0.006, 0.13, m.plasticWhite, false), -0.09, 0.03, 0.09);
+  at(tray, cyl(0.03, 0.025, 0.085, m.plasticWhite, 14, false), 0.16, 0.045, 0.06);
 
   // TV corner (left end wall)
   const tv = box(0.1, 0.75, 1.3, m.black);
@@ -807,8 +864,32 @@ export function buildWorld(A: Assets, hooks: Hooks): World {
     cellLightLevel: 0.12,
     cellLightOn: true,
     pointLights,
+    bathDoorOpen: 0,
+    bathDoorPivot: partial.bathDoorPivot as THREE.Group,
+    digWall: partial.digWall as World["digWall"],
+    trayPos: new THREE.Vector3(-6.05, 0.86, 5.55),
+    setBathDoor(open: number) {
+      const o = Math.max(0, Math.min(1, open));
+      this.bathDoorOpen = o;
+      const e = o * o * (3 - 2 * o);
+      this.bathDoorPivot.rotation.y = -1.62 * e;
+      // while it swings the doorway is passable; shut it seals the bathroom
+      const c = (partial as unknown as { bdCol: AABB }).bdCol;
+      if (o < 0.12) {
+        c.minX = 0.13; c.maxX = 0.27; c.minZ = -3.87; c.maxZ = -3.03;
+      } else if (o > 0.88) {
+        c.minX = 9e3; c.maxX = 9e3 + 0.1; c.minZ = 9e3; c.maxZ = 9e3 + 0.1;
+      }
+    },
     setDoor(a: number) {
       this.doorPivot.rotation.y = a;
+      const g = (partial as unknown as { gateCol: AABB }).gateCol;
+      if (!g) return;
+      if (Math.abs(a) > 0.3) {
+        g.minX = 9e3; g.maxX = 9e3 + 0.1; g.minZ = 9e3; g.maxZ = 9e3 + 0.1;
+      } else {
+        g.minX = -1.0; g.maxX = 1.0; g.minZ = -0.06; g.maxZ = 0.2;
+      }
     },
     setCellLight(level: number) {
       this.cellLightOn = level > 0.5;
