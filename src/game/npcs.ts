@@ -31,6 +31,7 @@ export function populate(scene: THREE.Object3D, onStep: (p: Actor, jingle: boole
     const i = n++;
     const o: ActorOpts = {
       kind,
+      body: kind === "inmate" && i % 4 === 1 ? "agent" : undefined,
       skin: SKINS[(i * 5 + 2) % SKINS.length],
       beard: i % 3 === 0,
       height: 0.95 + ((i * 37) % 13) / 100,
