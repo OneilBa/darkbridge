@@ -199,6 +199,8 @@ export interface ActorOpts {
 }
 
 const SEATED: Pose[] = ["sit", "sitCards", "sitWrite"];
+const UP = new THREE.Vector3(0, 1, 0);
+const RIGHT = new THREE.Vector3(1, 0, 0);
 
 export class Actor {
   readonly root = new THREE.Group();
@@ -232,6 +234,11 @@ export class Actor {
   private poseKind: Pose = "stand";
   private lookYaw = 0;
   private lookPitch = 0;
+  private headBase = new THREE.Quaternion();
+  private headTracks: Partial<Record<AnimName, THREE.Interpolant>> = {};
+  private tmpQ = new THREE.Quaternion();
+  private tmpQ2 = new THREE.Quaternion();
+  private tmpQ3 = new THREE.Quaternion();
 
   constructor(o: ActorOpts) {
     const body = BODIES[o.body === "agent" && BODIES.agent ? "agent" : "rpm"];
@@ -314,6 +321,10 @@ export class Actor {
       a.enabled = true;
       a.setEffectiveWeight(0);
     }
+    for (const name of Object.keys(this.actions) as AnimName[]) {
+      const track = this.actions[name].getClip().tracks.find((t) => t.name === "Head.quaternion");
+      if (track) this.headTracks[name] = track.createInterpolant();
+    }
     this.actions.idle.setEffectiveWeight(1).play();
     this.actions.idle.time = Math.random() * 2.4;
 
@@ -324,6 +335,7 @@ export class Actor {
     this.hipsRest.copy(this.bones.get("Hips")?.position ?? new THREE.Vector3());
     this.head = this.bones.get("Head") ?? null;
     if (this.head) {
+      this.headBase.copy(this.head.quaternion);
       /* a touch of head size variation so the crowd does not look cloned */
       const v = ((o.variant ?? 0) % 1 + 1) % 1;
       this.head.scale.setScalar(0.97 + v * 0.07);
@@ -517,12 +529,28 @@ export class Actor {
     this.mixer.update(this.seated ? dt * 0.35 : dt);
     if (this.seated) this.applySeat();
     if (this.talking) this.animateMouth(dt);
+    /* Three only writes a bone when the animated value changed since the last
+       frame (PropertyMixer.apply compares accumulators), so a bone whose track is
+       static keeps whatever we left on it. The Head track is static, which made
+       the look-at below compound into a full spin. Sample the clip ourselves. */
+    if (this.head && this.headTracks[this.cur]) this.sampleHead();
 
     this.animateHead(dt, time);
   }
 
+  /** the head pose the current clip wants, straight from its quaternion track */
+  private sampleHead() {
+    const track = this.headTracks[this.cur];
+    if (!track) return;
+    const res = track.evaluate(this.actions[this.cur].time) as Float32Array;
+    this.headBase.set(res[0], res[1], res[2], res[3]).normalize();
+    return true;
+  }
+
   private animateHead(dt: number, time: number) {
-    if (!this.head) return;
+    /* without a head track we cannot rebuild the pose from data, and writing on
+       top of the bone would just accumulate, so leave it to the mixer */
+    if (!this.head || !this.headTracks[this.cur]) return;
     let wantYaw = 0;
     let wantPitch = 0;
     if (this.lookTarget) {
@@ -544,10 +572,18 @@ export class Actor {
     const k = Math.min(1, dt * 3.4);
     this.lookYaw += (wantYaw - this.lookYaw) * k;
     this.lookPitch += (wantPitch - this.lookPitch) * k;
-    if (Math.abs(this.lookYaw) < 0.004 && Math.abs(this.lookPitch) < 0.004) return;
+    if (Math.abs(this.lookYaw) < 0.004 && Math.abs(this.lookPitch) < 0.004) {
+      this.head.quaternion.copy(this.headBase);
+      return;
+    }
     this.head.parent?.updateWorldMatrix(true, false);
-    this.head.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), -this.lookYaw);
-    this.head.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), this.lookPitch);
+    const pw = this.head.parent!.getWorldQuaternion(this.tmpQ);
+    /* yaw about the world up axis, expressed in the head's local frame */
+    this.tmpQ2.setFromAxisAngle(UP, -this.lookYaw);
+    this.tmpQ3.copy(pw).invert().multiply(this.tmpQ2).multiply(pw);
+    this.head.quaternion.copy(this.headBase).premultiply(this.tmpQ3);
+    /* then a little pitch about the head's own right axis */
+    this.head.quaternion.multiply(this.tmpQ2.setFromAxisAngle(RIGHT, this.lookPitch));
   }
 
   /** jaw movement while someone talks */
