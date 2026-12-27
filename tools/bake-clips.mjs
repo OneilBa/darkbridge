@@ -16,10 +16,10 @@
  *      rest pose and apply it to that canonical orientation;
  *   3. solve the target's local quaternion top-down through the hierarchy.
  *
- * Usage:  node tools/bake-clips.mjs
- *   needs _models/Xbot.glb   (three.js example asset, not shipped)
- *   reads  src/game/models/avatar.glb
- *   writes src/game/anim/clips.json
+ * Usage:  node tools/bake-clips.mjs [source.glb] [target.glb] [out.json]
+ *   defaults: _models/Xbot.glb, src/game/models/avatar.glb, src/game/anim/clips.json
+ *   the source rig only needs matching bone names (Mixamo convention); its clips
+ *   supply idle/walk/run, the target body receives them
  */
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -71,8 +71,10 @@ const load = (p) =>
   });
 
 const SRC = process.argv[2] || "_models/Xbot.glb";
+const DST = process.argv[3] || "src/game/models/avatar.glb";
+const OUT = process.argv[4] || "src/game/anim/clips.json";
 const xbot = await load(SRC);
-const rpm = await load("src/game/models/avatar.glb");
+const rpm = await load(DST);
 
 const firstSkinned = (root) => {
   let s = null;
@@ -255,5 +257,5 @@ for (const clip of xbot.animations) {
   console.log("     ", "tracks", tracks.length, "hipY", hipPos.map((p) => p.y.toFixed(2)).slice(0, 4).join(","));
 }
 
-fs.writeFileSync("src/game/anim/clips.json", JSON.stringify(out));
-console.log("wrote src/game/anim/clips.json", fs.statSync("src/game/anim/clips.json").size, "bytes");
+fs.writeFileSync(OUT, JSON.stringify(out));
+console.log("wrote", OUT, fs.statSync(OUT).size, "bytes");
