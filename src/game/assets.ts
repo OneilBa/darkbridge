@@ -206,6 +206,32 @@ function makeWeave(base: [number, number, number], tint = 0.1) {
   return { map: toTex(c), bump: toTex(bump, false) };
 }
 
+
+/** Neutral, tileable skin detail: subtle mottling + pores (used as an albedo
+ *  multiplier so one texture works for every skin tone) */
+function makeSkinTextures() {
+  const S = 512;
+  const n1 = valueNoise(S, 71, 5, 6);
+  const n2 = valueNoise(S, 72, 4, 32);
+  const n3 = valueNoise(S, 73, 2, 128, 0.6);
+  const map = imageCanvas(S, (_x, _y, i) => {
+    const mottle = (n1[i] - 0.5) * 0.16;
+    const pores = (n3[i] - 0.5) * 0.07;
+    const warm = (n2[i] - 0.5) * 0.05;
+    const k = 0.94 + mottle + pores;
+    return [
+      clamp255(255 * k * (1 + warm * 0.6)),
+      clamp255(255 * k * (1 - warm * 0.1)),
+      clamp255(255 * k * (1 - warm * 0.5)),
+    ];
+  });
+  const bump = imageCanvas(S, (_x, _y, i) => {
+    const v = clamp255((n2[i] * 0.55 + n3[i] * 0.45) * 255);
+    return [v, v, v];
+  });
+  return { map: toTex(map), bump: toTex(bump, false) };
+}
+
 function makeTicking() {
   const S = 512;
   const n1 = valueNoise(S, 61, 5, 4);
@@ -754,6 +780,10 @@ export interface Assets {
     pantsGuard: THREE.MeshStandardMaterial;
   };
   tex: {
+    skin: THREE.Texture;
+    skinBump: THREE.Texture;
+    cloth: THREE.Texture;
+    clothBump: THREE.Texture;
     posters: THREE.Texture[];
     photo: THREE.Texture;
     tally: THREE.Texture;
@@ -781,6 +811,8 @@ export function buildAssets(maxAniso: number): Assets {
     w.bump.repeat.set(3, 3);
   }
   const ticking = makeTicking();
+  const skinT = makeSkinTextures();
+  const clothT = makeWeave([236, 236, 232], 0.05);
   const wood = makeWood();
   const tile = makeTile();
   const sky = makeSky();
@@ -838,6 +870,12 @@ export function buildAssets(maxAniso: number): Assets {
       lamp, black, rubber, paper, orange, yellow, curtain, water, sky: skyM, tvScreen: tv, blob, ao,
       uniformInmate, uniformGuard, pantsGuard,
     },
-    tex: { posters, photo, tally, gobo, sky, grain },
+    tex: {
+      skin: skinT.map,
+      skinBump: skinT.bump,
+      cloth: clothT.map,
+      clothBump: clothT.bump,
+      posters, photo, tally, gobo, sky, grain,
+    },
   };
 }

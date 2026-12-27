@@ -35,7 +35,11 @@ interface Tween {
   fn: (k: number) => void;
   ease: (k: number) => number;
   done: () => void;
+  fail: (e: unknown) => void;
 }
+
+/** thrown through the cutscene promise chain when the player skips */
+class SkipSignal extends Error {}
 
 export class Game {
   private container: HTMLElement;
@@ -93,6 +97,9 @@ export class Game {
   private nearDoor = 0;
   private doorCool = 6;
   private subTimer = 0;
+  private introRunning = false;
+  private timers = new Set<number>();
+  private walkWaiters = new Set<(e: unknown) => void>();
   private adaptive = true;
   private pr = 1;
   private fpsT = 0;
@@ -342,7 +349,9 @@ export class Game {
   }
 
   private tween(dur: number, fn: (k: number) => void, ease: (k: number) => number = easeInOut) {
-    return new Promise<void>((res) => this.tweens.push({ t: 0, dur: Math.max(0.0001, dur), fn, ease, done: res }));
+    return new Promise<void>((res, rej) => {
+      this.tweens.push({ t: 0, dur: Math.max(0.0001, dur), fn, ease, done: res, fail: rej });
+    });
   }
 
   private sleep(s: number) {
@@ -352,6 +361,20 @@ export class Game {
   private eyes(to: number, dur: number) {
     const from = this.open;
     return this.tween(dur, (k) => (this.open = lerp(from, to, k)), to > from ? easeInOut : easeOut);
+  }
+
+  /** setTimeout that is cancelled when the cutscene is skipped */
+  private later(ms: number, fn: () => void) {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  private clearTimers() {
+    this.timers.forEach((id) => window.clearTimeout(id));
+    this.timers.clear();
   }
 
   private notice(msg: string) {
@@ -382,7 +405,88 @@ export class Game {
     void this.runIntro();
   }
 
+  /** Public: the player held the skip button through the cutscene. */
+  skipCutscene() {
+    if (!this.began || this.phase === "play" || this.phase === "title") return;
+    this.cancelCutscene();
+  }
+
+  private cancelCutscene() {
+    if (!this.introRunning) return;
+    const pending = this.tweens;
+    this.tweens = [];
+    for (const tw of pending) tw.fail(new SkipSignal());
+    const walkers = [...this.walkWaiters];
+    this.walkWaiters.clear();
+    for (const fail of walkers) fail(new SkipSignal());
+  }
+
+  /** await a walking NPC, but allow the cutscene to be skipped mid-walk */
+  private waitWalk(p: Promise<void>) {
+    return new Promise<void>((res, rej) => {
+      const fail = (e: unknown) => rej(e);
+      this.walkWaiters.add(fail);
+      p.then(
+        () => {
+          this.walkWaiters.delete(fail);
+          res();
+        },
+        () => {
+          this.walkWaiters.delete(fail);
+          res();
+        }
+      );
+    });
+  }
+
   private async runIntro(skipBlink = false) {
+    this.introRunning = true;
+    try {
+      await this.introBody(skipBlink);
+    } catch (e) {
+      if (!(e instanceof SkipSignal)) throw e;
+      this.finishSkip();
+    } finally {
+      this.introRunning = false;
+    }
+  }
+
+  /** Jump straight into the cell, as if the cutscene had played out. */
+  private finishSkip() {
+    const a = this.audio;
+    this.tweens = [];
+    a.stopSpeech();
+    a.heartbeat(false);
+    a.setMuffle(20000, 0.2);
+    a.setMaster(0.9, 0.5);
+    a.setHum(1, 0.6);
+    a.hallLevel = 1;
+    this.pull = 0;
+    this.guard.halt();
+    this.guard.talking = false;
+    this.guard.lookTarget = null;
+    this.guard.root.visible = false;
+    this.enableGuardShadow(false);
+    this.world.setDoor(0);
+    this.world.setCellLight(1);
+    this.world.cellLight.shadow.autoUpdate = false;
+    this.world.cellLight.shadow.needsUpdate = true;
+    this.keys.clear();
+    this.clearTimers();
+    this.open = 1;
+    this.fade = 0;
+    this.blur = 0;
+    this.exposure = 1;
+    this.enterPlay();
+    this.ui({ subtitle: null, title: null, titleOn: false, hint: null, card: true });
+    this.later(5200, () => this.ui({ card: false }));
+    this.later(4200, () => {
+      this.ui({ hint: "WASD to move · Mouse to look · E to interact" });
+      this.later(8000, () => this.ui({ hint: null }));
+    });
+  }
+
+  private async introBody(skipBlink = false) {
     const a = this.audio;
     this.setPhase("black");
     this.mode = "lying";
@@ -421,7 +525,7 @@ export class Game {
       this.setPhase("look");
     }
     this.ui({ hint: "Look around — move your mouse" });
-    window.setTimeout(() => this.ui({ hint: null }), 6500);
+    this.later(6500, () => this.ui({ hint: null }));
     a.heartbeat(true, 66, 0.35);
 
     // ----- guard approaches so that he reaches the door ~10s after eyes open
@@ -437,7 +541,7 @@ export class Game {
     const startDelay = Math.max(0.2, 9.4 - len / speed);
     await this.sleep(startDelay);
     this.setPhase("look");
-    await g.walk(approach, speed);
+    await this.waitWalk(g.walk(approach, speed));
     this.setPhase("guard");
     // unlock
     g.faceToward(0.1, 0.0);
@@ -459,8 +563,8 @@ export class Game {
       ],
       1.2
     );
-    window.setTimeout(() => void this.flickerOn(), 2200);
-    await enter;
+    this.later(2200, () => void this.flickerOn());
+    await this.waitWalk(enter);
     this.enableGuardShadow(true);
     g.faceToward(this.headLying.x, this.headLying.z);
     g.lookTarget = this.headLying.clone();
@@ -502,7 +606,7 @@ export class Game {
       ],
       1.25
     );
-    await out;
+    await this.waitWalk(out);
     // pull the door shut behind him
     a.doorOpen(this.world.doorPos, 1.0);
     await this.tween(1.0, (k) => this.world.setDoor(1.75 * (1 - k * k)), linear);
@@ -539,11 +643,11 @@ export class Game {
     this.open = 0.8;
     void this.eyes(1, 1.6);
     await this.tween(3.0, (k) => (this.fade = 1 - k), easeInOut);
-    window.setTimeout(() => this.ui({ card: false }), 4500);
-    window.setTimeout(() => {
+    this.later(4500, () => this.ui({ card: false }));
+    this.later(5200, () => {
       this.ui({ hint: "WASD to move · Mouse to look · E to interact" });
-      window.setTimeout(() => this.ui({ hint: null }), 9000);
-    }, 5200);
+      this.later(9000, () => this.ui({ hint: null }));
+    });
   }
 
   private startPull(on: boolean) {
@@ -563,14 +667,19 @@ export class Game {
   }
 
   private async flickerOn() {
-    const seq = [0.8, 0.05, 0.9, 0.1, 0.6, 1, 0.3, 1];
-    this.audio.click(this.world.doorPos);
-    for (const v of seq) {
-      this.world.setCellLight(v);
-      await this.sleep(0.05 + Math.random() * 0.09);
+    try {
+      const seq = [0.8, 0.05, 0.9, 0.1, 0.6, 1, 0.3, 1];
+      this.audio.click(this.world.doorPos);
+      for (const v of seq) {
+        this.world.setCellLight(v);
+        await this.sleep(0.05 + Math.random() * 0.09);
+      }
+      this.world.setCellLight(1);
+      this.audio.setHum(1, 1.5);
+    } catch (e) {
+      if (!(e instanceof SkipSignal)) throw e;
+      this.world.setCellLight(1);
     }
-    this.world.setCellLight(1);
-    this.audio.setHum(1, 1.5);
   }
 
   private enterPlay(inBlack = false) {
@@ -617,8 +726,8 @@ export class Game {
         const fps = this.fpsN / this.fpsT;
         this.fpsT = 0;
         this.fpsN = 0;
-        if (fps < 38 && this.pr > 0.7) {
-          this.pr = Math.max(0.65, this.pr - 0.25);
+        if (fps < 32 && this.pr > 0.95) {
+          this.pr = Math.max(0.9, this.pr - 0.2);
           this.renderer.setPixelRatio(this.pr);
           this.resize();
         }

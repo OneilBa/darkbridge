@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Game, UIState } from "./game/Game";
 
 const initial: UIState = {
@@ -14,6 +14,136 @@ const initial: UIState = {
   card: false,
   locked: false,
 };
+
+/* ------------------------------------------------------------------ */
+/*  Cutscene skip prompt – hold SPACE, Red Dead style                  */
+/* ------------------------------------------------------------------ */
+
+function SkipPrompt({ active, onComplete }: { active: boolean; onComplete: () => void }) {
+  const [progress, setProgress] = useState(0);
+  const [shown, setShown] = useState(false);
+  const [done, setDone] = useState(false);
+  const st = useRef({ holding: false, start: 0, value: 0, raf: 0, fired: false });
+
+  useEffect(() => {
+    if (!active) {
+      st.current.holding = false;
+      st.current.value = 0;
+      st.current.fired = false;
+      setProgress(0);
+      setDone(false);
+      setShown(false);
+      return;
+    }
+    // appear a moment after the cutscene starts, so it never fights the opening beat
+    const showTimer = window.setTimeout(() => setShown(true), 1500);
+    const HOLD_MS = 1150;
+
+    const onDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat) return;
+      if (st.current.fired) return;
+      st.current.holding = true;
+      st.current.start = performance.now() - st.current.value * HOLD_MS;
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      st.current.holding = false;
+    };
+    const onBlur = () => {
+      st.current.holding = false;
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+
+    const tick = () => {
+      const s = st.current;
+      if (s.holding && !s.fired) {
+        const p = Math.min(1, (performance.now() - s.start) / HOLD_MS);
+        s.value = p;
+        setProgress(p);
+        if (p >= 1) {
+          s.fired = true;
+          s.holding = false;
+          setDone(true);
+          onComplete();
+        }
+      } else if (!s.holding && s.value > 0 && !s.fired) {
+        s.value = Math.max(0, s.value - 0.07);
+        setProgress(s.value);
+      }
+      s.raf = requestAnimationFrame(tick);
+    };
+    st.current.raf = requestAnimationFrame(tick);
+
+    return () => {
+      window.clearTimeout(showTimer);
+      cancelAnimationFrame(st.current.raf);
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [active, onComplete]);
+
+  if (!active) return null;
+
+  const R = 19;
+  const C = 2 * Math.PI * R;
+  const holding = progress > 0.01;
+  const opacity = done ? 1 : shown ? (holding ? 1 : 0.62) : 0;
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 flex justify-center transition-opacity duration-700"
+      style={{ bottom: "calc(7vh + 2.2vh)", opacity }}
+    >
+      <div className="flex flex-col items-center gap-2">
+        <div className="relative h-[52px] w-[52px]">
+          {/* soft backdrop so the gauge reads on any frame */}
+          <div
+            className="absolute -inset-3 rounded-full"
+            style={{ background: "radial-gradient(circle, rgba(0,0,0,0.55), rgba(0,0,0,0) 70%)" }}
+          />
+          <svg viewBox="0 0 44 44" className="absolute inset-0" style={{ transform: "rotate(-90deg)" }}>
+            <circle cx="22" cy="22" r={R} fill="rgba(0,0,0,0.35)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.6" />
+            <circle
+              cx="22"
+              cy="22"
+              r={R}
+              fill="none"
+              stroke="#c8202a"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeDasharray={C}
+              strokeDashoffset={C * (1 - progress)}
+              style={{
+                filter: "drop-shadow(0 0 4px rgba(200,32,42,0.85))",
+                transition: "stroke-dashoffset 60ms linear",
+                opacity: progress > 0.005 ? 1 : 0,
+              }}
+            />
+            {/* tick mark so the ring reads as a gauge */}
+            <circle cx="22" cy="3" r="1.1" fill="rgba(255,255,255,0.55)" />
+          </svg>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <span
+              className="text-[8px] font-semibold text-white/90"
+              style={{ letterSpacing: "0.14em", textShadow: "0 1px 2px rgba(0,0,0,0.9)" }}
+            >
+              {done ? "OK" : "SPACE"}
+            </span>
+          </div>
+        </div>
+        <div
+          className="text-[9px] uppercase text-white/80"
+          style={{ letterSpacing: "0.42em", textShadow: "0 1px 3px rgba(0,0,0,0.95)" }}
+        >
+          {done ? "Skipped" : holding ? "Keep holding" : "Hold to skip"}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const mount = useRef<HTMLDivElement>(null);
@@ -42,6 +172,7 @@ export default function App() {
   }, [ui.locked]);
 
   const begin = () => gameRef.current?.begin();
+  const skipCutscene = useCallback(() => gameRef.current?.skipCutscene(), []);
   const failed = (ui as UIState & { error?: boolean }).error;
   const playing = ui.phase === "play";
   const cinematic = ui.started && !playing;
@@ -71,6 +202,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* skip prompt */}
+      <SkipPrompt active={cinematic} onComplete={skipCutscene} />
 
       {/* time card */}
       {ui.title && (
