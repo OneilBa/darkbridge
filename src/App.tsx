@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Game, UIState } from "./game/Game";
+import { preloadActors } from "./game/actor";
 
 const initial: UIState = {
   loading: true,
@@ -329,14 +330,19 @@ export default function App() {
   useEffect(() => {
     if (!mount.current) return;
     let game: Game | null = null;
-    try {
-      game = new Game(mount.current, (s) => setUi((prev) => ({ ...prev, ...s })));
-      gameRef.current = game;
-    } catch (e) {
-      console.error(e);
-      setUi((prev) => ({ ...prev, loading: false, error: true } as UIState));
-    }
+    let cancelled = false;
+    preloadActors()
+      .then(() => {
+        if (cancelled || !mount.current) return;
+        game = new Game(mount.current, (s) => setUi((prev) => ({ ...prev, ...s })));
+        gameRef.current = game;
+      })
+      .catch((e) => {
+        console.error(e);
+        setUi((prev) => ({ ...prev, loading: false, error: true } as UIState));
+      });
     return () => {
+      cancelled = true;
       game?.dispose();
       gameRef.current = null;
     };

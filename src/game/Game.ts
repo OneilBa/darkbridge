@@ -3,7 +3,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { buildAssets, Assets } from "./assets";
 import { buildWorld, World } from "./world";
 import { populate, makeIntroGuard, makeGuard, Crowd } from "./npcs";
-import { Person } from "./person";
+import { Actor } from "./actor";
 import { AudioEngine } from "./audio";
 import { PostFX } from "./postfx";
 import { DigSite } from "./dig";
@@ -66,7 +66,7 @@ export class Game {
   private assets!: Assets;
   private world!: World;
   private crowd!: Crowd;
-  private guard!: Person;
+  private guard!: Actor;
   private audio = new AudioEngine();
 
   private time = 0;
@@ -117,9 +117,9 @@ export class Game {
   private walkWaiters = new Set<(e: unknown) => void>();
   private hands!: FirstPersonHands;
   private digSite!: DigSite;
-  private dinnerGuard!: Person;
-  private patrolGuard!: Person;
-  private catchGuard!: Person;
+  private dinnerGuard!: Actor;
+  private patrolGuard!: Actor;
+  private catchGuard!: Actor;
   private marker!: THREE.Group;
   private markerRing!: THREE.Mesh;
   private trayIt: Interactable | null = null;
@@ -208,14 +208,14 @@ export class Game {
       l.shadow.needsUpdate = true;
     });
 
-    this.crowd = populate(this.scene, this.assets, (p, jingle) => this.npcStep(p, jingle));
-    this.guard = makeIntroGuard(this.scene, this.assets, (p, jingle) => this.npcStep(p, jingle, true));
+    this.crowd = populate(this.scene, (p, jingle) => this.npcStep(p, jingle));
+    this.guard = makeIntroGuard(this.scene, (p, jingle) => this.npcStep(p, jingle, true));
     this.guard.blob.visible = false;
 
     /* -------- duty cast -------- */
-    this.dinnerGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xcf9b74, height: 1.05 });
-    this.patrolGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xd8a47c, height: 0.99, detail: "low" });
-    this.catchGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xb07a52, height: 1.07, detail: "low" });
+    this.dinnerGuard = makeGuard(this.scene, (p, j) => this.npcStep(p, j, true), { skin: 0xe6b593, height: 1.05 });
+    this.patrolGuard = makeGuard(this.scene, (p, j) => this.npcStep(p, j, true), { skin: 0xf0c3a2, height: 0.99 });
+    this.catchGuard = makeGuard(this.scene, (p, j) => this.npcStep(p, j, true), { skin: 0xbd8a63, height: 1.07 });
 
     /* -------- the far wall of the hall, rigged -------- */
     this.breach = new Breach(this.assets, { x: -21.945, z: 3.6 });
@@ -488,7 +488,7 @@ export class Game {
     this.noticeTimer = 4.2;
   }
 
-  private npcStep(p: Person, jingle: boolean, loud = false) {
+  private npcStep(p: Actor, jingle: boolean, loud = false) {
     const d = p.root.position.distanceTo(this.camera.position);
     if (d > 24 || !this.audio.ready) return;
     const pos = this.tmpV.copy(p.root.position);
@@ -1498,7 +1498,11 @@ export class Game {
 
     // world & people
     this.world.update(dt, this.time);
-    for (const p of this.crowd.all) p.update(dt, this.time);
+    const camPos = this.camera.position;
+    for (const p of this.crowd.all) {
+      if (p.root.position.distanceToSquared(camPos) > 900) continue;
+      p.update(dt, this.time);
+    }
     this.guard.update(dt, this.time);
     for (const w of this.crowd.watchers) {
       const d = w.root.position.distanceTo(this.camera.position);
