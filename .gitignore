@@ -2,3 +2,10 @@ node_modules
 dist
 .preview
 *.local
+
+# raw download: source rigs for the clip baker (re-fetch with the note in tools/bake-clips.mjs)
+_models
+_tex
+# scratch harnesses / offline renders
+_tmp
+actor-preview.png

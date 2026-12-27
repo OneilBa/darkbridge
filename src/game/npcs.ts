@@ -1,18 +1,23 @@
 import * as THREE from "three";
-import type { Assets } from "./assets";
-import { Person, PersonOpts, Pose, Waypoint } from "./person";
+import { Actor, ActorOpts } from "./actor";
+import type { Pose, Waypoint } from "./pose";
 
-const SKINS = [0xf1c9a5, 0xe0ac86, 0xc68642, 0x8d5524, 0x5c3a21, 0xd9a47c];
-const HAIRS = [0x111111, 0x2b1d14, 0x4a3222, 0x8a7a5a, 0x777777, 0x1a1a1a];
+/** skin hexes, used as tints against the avatar's base skin texture */
+const SKINS = [0xffe2cf, 0xf3cbaa, 0xe0ac86, 0xc68642, 0x9c6844, 0x6f4a31];
+
+/** what a prisoner might have on his back, most go bare chested like the
+ *  reference photo (chow hall, shirt off, prison trousers) */
+const SHIRTS = ["grey", "white", "denim", "brown"] as const;
+const PANTS = ["#3b4048", "#4a4239", "#2f3944", "#57493c", "#39404a"];
 
 export interface Crowd {
-  all: Person[];
-  watchers: Person[]; // people who glance at the player when close
+  all: Actor[];
+  watchers: Actor[]; // people who glance at the player when close
 }
 
-export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, jingle: boolean) => void): Crowd {
-  const all: Person[] = [];
-  const watchers: Person[] = [];
+export function populate(scene: THREE.Object3D, onStep: (p: Actor, jingle: boolean) => void): Crowd {
+  const all: Actor[] = [];
+  const watchers: Actor[] = [];
   let n = 0;
 
   const make = (
@@ -21,31 +26,27 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
     z: number,
     heading: number,
     pose: Pose,
-    extra: Partial<PersonOpts> & { y?: number; path?: Waypoint[]; speed?: number; watch?: boolean; loop?: boolean } = {}
+    extra: Partial<ActorOpts> & { y?: number; path?: Waypoint[]; speed?: number; watch?: boolean; loop?: boolean } = {}
   ) => {
     const i = n++;
-    const o: PersonOpts = {
+    const o: ActorOpts = {
       kind,
       skin: SKINS[(i * 5 + 2) % SKINS.length],
-      hair: HAIRS[(i * 3 + 1) % HAIRS.length],
-      hairStyle: (["buzz", "short", "short", "bald", "buzz", "long"] as const)[(i * 7) % 6],
       beard: i % 3 === 0,
-      height: 0.94 + ((i * 37) % 13) / 100,
-      build: 0.95 + ((i * 11) % 9) / 50,
-      top: (["orange", "orange", "orange", "white", "orange", "grey"] as const)[i % 6],
-      pants: "orange",
-      detail: "low",
-      variant: (i * 7 + 1) % 3,
+      height: 0.95 + ((i * 37) % 13) / 100,
+      build: 0.96 + ((i * 11) % 9) / 60,
+      top: i % 3 === 1 ? SHIRTS[Math.floor(i / 3) % SHIRTS.length] : "orange",
+      pants: PANTS[(i * 3) % PANTS.length],
+      pose,
       ...extra,
     };
     if (kind === "guard") {
-      o.hairStyle = "short";
       o.top = undefined;
+      o.beard = i % 2 === 0;
     }
-    const p = new Person(A, o);
+    const p = new Actor(o);
     p.setPosition(x, extra.y ?? 0, z, heading);
     p.setPose(pose, true);
-    if (pose === "sit" || pose === "sitCards" || pose === "sitWrite") p.root.position.y += extra.y ? 0 : 0;
     if (extra.speed) p.speed = extra.speed;
     if (extra.path) p.setPath(extra.path, extra.loop ?? true);
     p.onStep = onStep;
@@ -81,11 +82,11 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
     make("inmate", ax, az, Math.PI + 0.4, "sit");
   }
   // --- chatting group
-  make("inmate", 11.3, 8.2, 2.4, "crossed", { skin: SKINS[2] });
-  make("inmate", 12.2, 7.5, -0.9, "pockets", { skin: SKINS[4], top: "orange" });
+  make("inmate", 11.3, 8.2, 2.4, "crossed");
+  make("inmate", 12.2, 7.5, -0.9, "pockets", { top: "orange" });
 
   // --- TV watchers
-  make("inmate", -18.8, 6.6, -Math.PI / 2, "sit", { y: 0.02, watch: false });
+  make("inmate", -18.8, 6.6, -Math.PI / 2, "sit", { y: 0.02 });
   make("inmate", -18.8, 7.7, -Math.PI / 2, "sit", { y: 0.02 });
   make("inmate", -17.6, 8.4, -Math.PI / 2, "sit", { y: 0.02, top: "grey" });
   // --- phones
@@ -122,10 +123,8 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
 
   // --- guards
   const g1 = make("guard", 14, 12, Math.PI, "stand", {
-    detail: "low",
     speed: 1.1,
     watch: true,
-    skin: SKINS[1],
     path: [
       { x: 14, z: 12, wait: 1 },
       { x: -6, z: 12, wait: 3 },
@@ -138,7 +137,6 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
   const g2 = make("guard", -18, 0.8, Math.PI / 2, "stand", {
     y: 3.0,
     speed: 1.0,
-    skin: SKINS[0],
     path: [
       { x: -18, z: 0.8, wait: 2 },
       { x: 17, z: 0.8, wait: 3 },
@@ -146,7 +144,7 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
   });
   g2.root.position.x = -3;
   // desk guard
-  make("guard", -10.5, 13.0, Math.PI, "sitWrite", { skin: SKINS[3], y: 0.0 });
+  make("guard", -10.5, 13.0, Math.PI, "sitWrite", { y: 0.0 });
 
   // --- upper tier (near block) leaning on rail
   make("inmate", -8.2, 1.15, 0, "rail", { y: 3.0 });
@@ -161,25 +159,17 @@ export function populate(scene: THREE.Object3D, A: Assets, onStep: (p: Person, j
   make("inmate", -3.6, 15.45, Math.PI, "bars", { y: 3.0 });
   make("inmate", 11.0, 15.45, Math.PI, "bars", { y: 3.0 });
   // far block ground cells at bars
-  const farBars = [-15.2, -7.6, 0.6, 8.6, 12.5, -3.4];
+  const farBars = [-15.2, -7.6, 0.6, 8.6, 12.5];
   farBars.forEach((x, i) => {
     make("inmate", x, 15.45, Math.PI, i % 3 === 2 ? "pockets" : "bars", { watch: i === 2 });
-  });
-  // pacing
-  make("inmate", 4.4, 16.8, 0, "stand", {
-    speed: 0.8,
-    path: [
-      { x: 3.6, z: 16.9, wait: 0.3 },
-      { x: 5.2, z: 16.9, wait: 0.3 },
-    ],
   });
 
   return { all, watchers };
 }
 
 /** the guard who walks in during the intro */
-export function makeIntroGuard(scene: THREE.Object3D, A: Assets, onStep: (p: Person, jingle: boolean) => void) {
-  const g = new Person(A, { kind: "guard", skin: 0xd8a47c, hair: 0x1b1612, hairStyle: "short", beard: false, height: 1.03, build: 1.08, detail: "high" });
+export function makeIntroGuard(scene: THREE.Object3D, onStep: (p: Actor, jingle: boolean) => void) {
+  const g = new Actor({ kind: "guard", skin: SKINS[1], height: 1.04, build: 1.06, beard: false, pose: "stand" });
   g.setPosition(-11, 0, 1.15, Math.PI / 2);
   g.setPose("stand", true);
   g.onStep = onStep;
@@ -191,19 +181,16 @@ export function makeIntroGuard(scene: THREE.Object3D, A: Assets, onStep: (p: Per
 /** a spare guard for the duties (dinner warning, patrol, the ones who charge) */
 export function makeGuard(
   scene: THREE.Object3D,
-  A: Assets,
-  onStep: (p: Person, jingle: boolean) => void,
-  o: { skin?: number; height?: number; build?: number; detail?: "high" | "low" } = {},
+  onStep: (p: Actor, jingle: boolean) => void,
+  o: { skin?: number; height?: number; build?: number; detail?: "high" | "low" } = {}
 ) {
-  const g = new Person(A, {
+  const g = new Actor({
     kind: "guard",
-    skin: o.skin ?? 0xd8a47c,
-    hair: 0x1b1612,
-    hairStyle: "short",
-    beard: false,
+    skin: o.skin ?? SKINS[2],
     height: o.height ?? 1.02,
     build: o.build ?? 1.06,
-    detail: o.detail ?? "high",
+    beard: false,
+    pose: "stand",
   });
   g.setPose("stand", true);
   g.onStep = onStep;
