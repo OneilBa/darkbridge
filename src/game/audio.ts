@@ -409,6 +409,44 @@ export class AudioEngine {
     for (let i = 0; i < 7; i++) this.debris(pos, 0.12, i % 3 === 0);
   }
 
+  /** the wall at the end of the hall lets go all at once */
+  explosion(pos: THREE.Vector3 | null) {
+    if (!this.ready) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const d = this.spatialDest(pos, 1.2, 14);
+    // the crack of it
+    this.burst(d, t, { dur: 0.14, f: 7000, q: 0.4, type: "highpass", gain: 0.42 });
+    this.burst(d, t, { dur: 0.5, f: 3200, q: 0.7, type: "bandpass", gain: 0.24, sweep: 900 });
+    // the body: brown noise falling away
+    this.burst(d, t, { dur: 2.1, f: 1700, q: 0.35, type: "lowpass", gain: 0.5, buf: this.brown, sweep: 70 });
+    this.burst(d, t + 0.03, { dur: 1.1, f: 480, q: 0.6, type: "lowpass", gain: 0.4, buf: this.pink, sweep: 55 });
+    // sub
+    this.tone(d, t, 96, 23, 2.4, 0.4);
+    this.tone(d, t + 0.05, 54, 18, 3.2, 0.32);
+    this.tone(d, t + 0.02, 210, 40, 0.7, 0.16, "sawtooth");
+    // masonry raining down, then the long tail of it
+    for (let i = 0; i < 16; i++) this.debris(pos, 0.12 + Math.random() * 0.6, i % 2 === 0);
+    this.burst(d, t + 0.6, { dur: 3.4, f: 520, q: 0.4, type: "lowpass", gain: 0.14, buf: this.brown, sweep: 90 });
+
+    // tinnitus: a thin tone left hanging in his ears
+    const e = ctx.createGain();
+    e.gain.setValueAtTime(0.0001, t);
+    e.gain.linearRampToValueAtTime(0.045, t + 0.35);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + 13);
+    e.connect(this.bus);
+    for (const f of [3100, 4700, 6900]) {
+      const o = ctx.createOscillator();
+      o.type = "sine";
+      o.frequency.value = f * (0.995 + Math.random() * 0.01);
+      const g = ctx.createGain();
+      g.gain.value = f > 6000 ? 0.25 : 0.5;
+      o.connect(g).connect(e);
+      o.start(t);
+      o.stop(t + 13.2);
+    }
+  }
+
   /** hand struck the wall: a dull thud with grit on top */
   thud(pos: THREE.Vector3 | null, hard = 1) {
     if (!this.ready) return;

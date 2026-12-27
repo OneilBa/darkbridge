@@ -19,6 +19,7 @@ const FinalShader = {
     uLidLight: { value: 0.4 },
     uAlarm: { value: 0 },
     uJump: { value: 0 },
+    uFlash: { value: 0 },
     uRes: { value: new THREE.Vector2(1, 1) },
   },
   vertexShader: /* glsl */ `
@@ -30,7 +31,7 @@ const FinalShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uTime, uOpen, uBlur, uFade, uVignette, uGrain, uBeat, uExposure, uLidLight, uAlarm, uJump;
+    uniform float uTime, uOpen, uBlur, uFade, uVignette, uGrain, uBeat, uExposure, uLidLight, uAlarm, uJump, uFlash;
     uniform vec2 uRes;
     varying vec2 vUv;
 
@@ -107,6 +108,11 @@ const FinalShader = {
       // ---- jumpscare flash ----
       col = mix(col, vec3(1.0, 0.93, 0.9), uJump * 0.5);
       col += uJump * 0.12 * (0.5 + 0.5 * sin(uTime * 70.0));
+
+      // ---- the wall coming down: white-hot, with the heat rolling outward ----
+      float heat = smoothstep(1.05, 0.0, length(c * vec2(1.0, 1.15)));
+      col = mix(col, vec3(1.0, 0.96, 0.86), uFlash * (0.55 + 0.45 * heat));
+      col += vec3(1.0, 0.62, 0.24) * uFlash * heat * 0.5;
 
       // grain
       float n = hash(uv * uRes + fract(uTime) * 91.7);
