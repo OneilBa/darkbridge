@@ -277,6 +277,12 @@ export class Actor {
     const pants = fabric(pantsColour);
     const shoe = fabric("#151719");
 
+    /* the second body comes from a scanned/downloaded mesh whose triangles are not
+       all wound the same way: about a tenth of the coat faces inwards, and backface
+       culling turns those patches into see-through holes (you look straight into the
+       coat). Drawing it two-sided fills them instead. */
+    const twoSided = body === BODIES.agent;
+
     this.body.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (!m.isMesh) return;
@@ -310,6 +316,7 @@ export class Actor {
       } else if (name === "Wolf3D_Teeth") {
         mat.roughness = 0.35;
       }
+      if (twoSided) mat.side = THREE.DoubleSide;
       m.material = mat;
     });
 
