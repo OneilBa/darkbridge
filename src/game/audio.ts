@@ -366,6 +366,133 @@ export class AudioEngine {
     this.clang(pos, 0.5, t);
   }
 
+  /* ------------------------- digging / demolition ----------------------- */
+  /** knuckles and shards tearing at concrete */
+  dig(pos: THREE.Vector3 | null, hard = 1) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.5, 2.2);
+    const v = (0.085 + Math.random() * 0.05) * hard;
+    this.burst(d, t, { dur: 0.13 + Math.random() * 0.06, f: 2200 + Math.random() * 1400, q: 0.7, type: "bandpass", gain: v });
+    this.burst(d, t, { dur: 0.1, f: 520 + Math.random() * 240, q: 0.5, type: "lowpass", gain: v * 1.5, buf: this.pink });
+    this.tone(d, t, 128, 58, 0.1, v * 1.1);
+  }
+
+  /** grit and crumbs dribbling out of the hole between swings */
+  grinde(pos: THREE.Vector3 | null) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.4, 1.8);
+    this.burst(d, t, { dur: 0.09 + Math.random() * 0.1, f: 3400 + Math.random() * 1500, q: 1.1, type: "bandpass", gain: 0.028 });
+  }
+
+  /** a piece of wall lands on the deck — pitch follows the size */
+  debris(pos: THREE.Vector3 | null, size = 1, tile = false) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.35, 1.6);
+    const k = Math.min(1.6, Math.max(0.3, size / 0.09));
+    const v = 0.03 + 0.05 * k;
+    this.burst(d, t, { dur: 0.05 + 0.05 * k, f: 2400 / k + 500, q: 1.4, type: "bandpass", gain: v });
+    this.burst(d, t, { dur: 0.09 + 0.1 * k, f: 340 / k + 90, q: 0.8, type: "lowpass", gain: v * 1.6, buf: this.brown });
+    if (tile) this.tone(d, t, 2600 + Math.random() * 900, 1900, 0.07, v * 0.5, "triangle");
+  }
+
+  /** the wall lets go all at once */
+  crumble(pos: THREE.Vector3 | null) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.9, 3);
+    this.burst(d, t, { dur: 1.5, f: 900, q: 0.5, type: "lowpass", gain: 0.16, buf: this.brown, sweep: 160 });
+    this.burst(d, t + 0.1, { dur: 0.9, f: 220, q: 0.6, type: "lowpass", gain: 0.13, buf: this.pink });
+    this.tone(d, t, 70, 34, 1.1, 0.16);
+    for (let i = 0; i < 7; i++) this.debris(pos, 0.12, i % 3 === 0);
+  }
+
+  /** hand struck the wall: a dull thud with grit on top */
+  thud(pos: THREE.Vector3 | null, hard = 1) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.3, 1.6);
+    const v = 0.1 * hard;
+    this.tone(d, t, 96, 42, 0.14, v);
+    this.burst(d, t, { dur: 0.08, f: 600, q: 0.6, type: "lowpass", gain: v * 1.2, buf: this.pink });
+    this.burst(d, t, { dur: 0.16, f: 3000, q: 0.9, type: "bandpass", gain: v * 0.5 });
+  }
+
+  /** a steel bathroom door pulled shut */
+  doorShut(pos: THREE.Vector3 | null) {
+    if (!this.ready) return;
+    this.clang(pos, 0.7);
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(pos, 0.5, 2.5);
+    this.tone(d, t, 150, 70, 0.16, 0.1);
+    this.burst(d, t, { dur: 0.2, f: 1800, q: 1.1, type: "bandpass", gain: 0.055 });
+  }
+
+  /* ------------------------------ dread -------------------------------- */
+  /** red-out sting when the guards clock him */
+  sting() {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    const d = this.spatialDest(null, 0.9, 2);
+    // tight cluster of detuned tones, like a chord sliding up
+    for (const [f, g] of [[58, 0.16], [87, 0.1], [116, 0.07], [174, 0.05]] as [number, number][]) {
+      this.tone(d, t, f, f * 2.02, 2.6, g, "sawtooth");
+    }
+    this.burst(d, t, { dur: 2.4, f: 220, q: 0.4, type: "lowpass", gain: 0.14, buf: this.brown });
+    this.burst(d, t, { dur: 0.5, f: 5200, q: 0.5, type: "highpass", gain: 0.05 });
+  }
+
+  /** boots arriving, one after another, close and getting closer */
+  bootrush(n = 8, gap = 0.16) {
+    if (!this.ready) return;
+    for (let i = 0; i < n; i++) {
+      const t = this.ctx.currentTime + i * gap;
+      const d = this.spatialDest(null, 0.35, 2);
+      this.burst(d, t, { dur: 0.11, f: 1500, q: 0.7, type: "lowpass", gain: 0.1 + i * 0.012, buf: this.pink });
+      this.tone(d, t, 88, 44, 0.13, 0.13 + i * 0.014);
+    }
+  }
+
+  /** the jumpscare */
+  scream() {
+    if (!this.ready) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const d = this.spatialDest(null, 0.5, 2);
+    // white blast
+    this.burst(d, t, { dur: 0.09, f: 6000, q: 0.4, type: "highpass", gain: 0.34 });
+    this.burst(d, t, { dur: 0.7, f: 1400, q: 0.7, type: "lowpass", gain: 0.3, buf: this.brown });
+    // distorted human roar: two saws with hard vibrato through a screamy band
+    for (const [f0, f1, g] of [[210, 92, 0.2], [318, 140, 0.14], [470, 210, 0.08]] as [number, number, number][]) {
+      const o = ctx.createOscillator();
+      o.type = "sawtooth";
+      o.frequency.setValueAtTime(f0 * (0.9 + Math.random() * 0.2), t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + 0.9);
+      const lfo = ctx.createOscillator();
+      lfo.type = "square";
+      lfo.frequency.value = 22 + Math.random() * 10;
+      const lg = ctx.createGain();
+      lg.gain.value = f0 * 0.16;
+      lfo.connect(lg).connect(o.frequency);
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 1100;
+      bp.Q.value = 1.2;
+      const gn = ctx.createGain();
+      gn.gain.setValueAtTime(0.0001, t);
+      gn.gain.linearRampToValueAtTime(g, t + 0.012);
+      gn.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+      o.connect(bp).connect(gn).connect(d);
+      o.start(t);
+      lfo.start(t);
+      o.stop(t + 1.5);
+      lfo.stop(t + 1.5);
+    }
+    this.tone(d, t, 60, 26, 1.6, 0.22);
+  }
+
   murmur(pos: THREE.Vector3 | null, dur = 2.2, base = 110, gain = 0.05) {
     if (!this.ready) return;
     const ctx = this.ctx;

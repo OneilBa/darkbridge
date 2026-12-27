@@ -14,6 +14,8 @@ export interface Interactable {
   action: () => void;
   /** minimum dot product between view direction and direction to the object */
   minDot?: number;
+  /** hold the key rather than tapping it */
+  hold?: boolean;
 }
 
 /** Box whose UVs are scaled to world meters so textures tile consistently. */
@@ -52,6 +54,37 @@ export function wplane(w: number, h: number, mat: THREE.Material, tile = 2.4, of
   const g = new THREE.PlaneGeometry(w, h);
   const uv = g.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * w) / tile + off[0], (uv.getY(i) * h) / tile + off[1]);
+  const m = new THREE.Mesh(g, mat);
+  m.receiveShadow = true;
+  return m;
+}
+
+/** same tiling convention as wplane, but with a rectangular hole punched out */
+export function holePlane(
+  w: number,
+  h: number,
+  hole: { x: number; y: number; w: number; h: number },
+  mat: THREE.Material,
+  tile = 2.4,
+) {
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2, -h / 2);
+  s.lineTo(w / 2, -h / 2);
+  s.lineTo(w / 2, h / 2);
+  s.lineTo(-w / 2, h / 2);
+  s.closePath();
+  const p = new THREE.Path();
+  p.moveTo(hole.x - hole.w / 2, hole.y - hole.h / 2);
+  p.lineTo(hole.x + hole.w / 2, hole.y - hole.h / 2);
+  p.lineTo(hole.x + hole.w / 2, hole.y + hole.h / 2);
+  p.lineTo(hole.x - hole.w / 2, hole.y + hole.h / 2);
+  p.closePath();
+  s.holes.push(p);
+  const g = new THREE.ShapeGeometry(s);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  const uv = g.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, (pos.getX(i) + w / 2) / tile, (pos.getY(i) + h / 2) / tile);
+  uv.needsUpdate = true;
   const m = new THREE.Mesh(g, mat);
   m.receiveShadow = true;
   return m;

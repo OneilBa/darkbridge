@@ -187,3 +187,27 @@ export function makeIntroGuard(scene: THREE.Object3D, A: Assets, onStep: (p: Per
   scene.add(g.root);
   return g;
 }
+
+/** a spare guard for the duties (dinner warning, patrol, the ones who charge) */
+export function makeGuard(
+  scene: THREE.Object3D,
+  A: Assets,
+  onStep: (p: Person, jingle: boolean) => void,
+  o: { skin?: number; height?: number; build?: number; detail?: "high" | "low" } = {},
+) {
+  const g = new Person(A, {
+    kind: "guard",
+    skin: o.skin ?? 0xd8a47c,
+    hair: 0x1b1612,
+    hairStyle: "short",
+    beard: false,
+    height: o.height ?? 1.02,
+    build: o.build ?? 1.06,
+    detail: o.detail ?? "high",
+  });
+  g.setPose("stand", true);
+  g.onStep = onStep;
+  g.root.visible = false;
+  scene.add(g.root);
+  return g;
+}

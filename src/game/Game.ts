@@ -2,10 +2,12 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildAssets, Assets } from "./assets";
 import { buildWorld, World } from "./world";
-import { populate, makeIntroGuard, Crowd } from "./npcs";
+import { populate, makeIntroGuard, makeGuard, Crowd } from "./npcs";
 import { Person } from "./person";
 import { AudioEngine } from "./audio";
 import { PostFX } from "./postfx";
+import { DigSite } from "./dig";
+import { FirstPersonHands } from "./hands";
 import { AABB, Interactable } from "./util";
 
 export type Phase = "title" | "black" | "blink" | "look" | "guard" | "dialogue" | "leave" | "timecard" | "play";
@@ -19,9 +21,19 @@ export interface UIState {
   titleOn: boolean;
   hint: string | null;
   prompt: string | null;
+  promptHold: boolean;
   notice: string | null;
   card: boolean;
   locked: boolean;
+  /** duty list in the corner */
+  objective: { title: string; steps: { text: string; done: boolean }[] } | null;
+  /** shown while the wall is coming down */
+  dig: { p: number; noise: number; on: boolean } | null;
+  /** 0..1 red alarm grade */
+  alarm: number;
+  /** jumpscare flash */
+  jump: number;
+  caught: boolean;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -100,6 +112,34 @@ export class Game {
   private introRunning = false;
   private timers = new Set<number>();
   private walkWaiters = new Set<(e: unknown) => void>();
+  private hands!: FirstPersonHands;
+  private digSite!: DigSite;
+  private dinnerGuard!: Person;
+  private patrolGuard!: Person;
+  private catchGuard!: Person;
+  private marker!: THREE.Group;
+  private markerRing!: THREE.Mesh;
+  private trayIt: Interactable | null = null;
+  private bathIt: Interactable | null = null;
+  private digIt: Interactable | null = null;
+  private doorIt: (Interactable & { api?: number }) | null = null;
+  private stage: "intro" | "chow" | "warn" | "dig" | "caught" = "intro";
+  private digging = false;
+  private noise = 0;
+  private alarm = 0;
+  private jump = 0;
+  private shake = 0;
+  private lookAt: THREE.Vector3 | null = null;
+  private patrolState: "hall" | "coming" | "checking" | "leaving" = "hall";
+  private eating = false;
+  private doorUnlocked = false;
+  private cellVal = 0;
+  private cellTarget = 0;
+  private bathVal = 0;
+  private bathTarget = 0;
+  private objTitle = "";
+  private objSteps: { text: string; done: boolean }[] = [];
+  private hudT = 0;
   private adaptive = true;
   private pr = 1;
   private fpsT = 0;
@@ -149,7 +189,9 @@ export class Game {
       click: () => this.audio.click(),
       rattle: () => this.audio.rattle(),
       toggleLight: () => this.world.setCellLight(this.world.cellLightOn ? 0 : 1),
+      cellDoor: () => this.useCellDoor(),
     });
+    this.doorIt = this.world.interactables.find((i) => i.label === "Try the cell door") ?? null;
     this.scene.add(this.world.group);
     this.world.setCellLight(0.4);
     this.world.cellLightOn = true;
@@ -162,6 +204,43 @@ export class Game {
     this.crowd = populate(this.scene, this.assets, (p, jingle) => this.npcStep(p, jingle));
     this.guard = makeIntroGuard(this.scene, this.assets, (p, jingle) => this.npcStep(p, jingle, true));
     this.guard.blob.visible = false;
+
+    /* -------- duty cast -------- */
+    this.dinnerGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xcf9b74, height: 1.05 });
+    this.patrolGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xd8a47c, height: 0.99, detail: "low" });
+    this.catchGuard = makeGuard(this.scene, this.assets, (p, j) => this.npcStep(p, j, true), { skin: 0xb07a52, height: 1.07, detail: "low" });
+
+    /* -------- first-person arms + the wall -------- */
+    this.hands = new FirstPersonHands(this.assets);
+    this.camera.add(this.hands.group);
+    this.scene.add(this.camera);
+    this.hands.onHit = () => {
+      const p = this.digSite.strike();
+      this.audio.thud(p, 1);
+      this.shake = Math.max(this.shake, 0.9);
+      this.noise = Math.min(1.2, this.noise + 0.012);
+    };
+    this.hands.onGrind = () => this.audio.grinde(this.digSite.strikePoint());
+
+    this.digSite = new DigSite(this.assets, this.world.digWall, {
+      onStrike: () => undefined,
+      onChunk: (local, size, tile) => {
+        if (Math.random() > 0.6) return;
+        const w = this.digSite.group.position.clone().add(local);
+        this.audio.debris(w, size, tile);
+      },
+      onBreak: () => {
+        this.audio.crumble(this.digSite.strikePoint());
+        this.shake = 1.6;
+        this.later(600, () => {
+          this.markStep(2, true);
+          this.setObjective("Duty 2 — The wall", ["Get in the cell bathroom", "Close the door", "Dig through the back wall"], [0, 1, 2]);
+          this.notice("You're through. Cold air on the other side.");
+        });
+      },
+    });
+    this.world.group.add(this.digSite.group);
+    this.makeMarker();
 
     this.post = new PostFX(r, this.scene, this.camera);
     this.camera.rotation.order = "YXZ";
@@ -346,6 +425,7 @@ export class Game {
   private setPhase(p: Phase) {
     this.phase = p;
     this.ui({ phase: p });
+    if (p === "play" && this.stage === "intro") this.beginDay();
   }
 
   private tween(dur: number, fn: (k: number) => void, ease: (k: number) => number = easeInOut) {
@@ -390,6 +470,473 @@ export class Game {
     const guard = p.kind === "guard";
     this.audio.footstep(pos.clone(), (loud ? 1.15 : 0.7) * (guard ? 1 : 0.8), guard);
     if (jingle) this.audio.keys(pos.clone().setY(1), loud ? 0.9 : 0.5);
+  }
+
+  /* ================================================================ */
+  /*  Duties                                                           */
+  /* ================================================================ */
+
+  private makeMarker() {
+    const g = new THREE.Group();
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffb867, transparent: true, opacity: 0.13, depthWrite: false,
+      blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.21, 0.95, 18, 1, true), beamMat);
+    beam.position.y = 0.5;
+    g.add(beam);
+    this.markerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.19, 0.011, 6, 30),
+      new THREE.MeshBasicMaterial({ color: 0xffcf8a, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false }),
+    );
+    this.markerRing.rotation.x = -Math.PI / 2;
+    this.markerRing.position.y = 0.03;
+    g.add(this.markerRing);
+    g.visible = false;
+    this.marker = g;
+    this.scene.add(g);
+  }
+
+  private markerTo(p: THREE.Vector3 | null) {
+    if (!p) {
+      this.marker.visible = false;
+      return;
+    }
+    this.marker.visible = true;
+    this.marker.position.copy(p);
+  }
+
+  private setObjective(title: string, steps: string[], done: number[] = []) {
+    this.objTitle = title;
+    this.objSteps = steps.map((t, i) => ({ text: t, done: done.indexOf(i) >= 0 }));
+    this.pushObjective();
+  }
+
+  private markStep(i: number, done = true) {
+    const st = this.objSteps[i];
+    if (!st || st.done === done) return;
+    st.done = done;
+    this.pushObjective();
+  }
+
+  private pushObjective() {
+    this.ui({
+      objective: this.objTitle ? { title: this.objTitle, steps: this.objSteps.map((s) => ({ ...s })) } : null,
+    });
+  }
+
+  private addIt(it: Interactable) {
+    this.world.interactables.push(it);
+    return it;
+  }
+
+  private delIt(it: Interactable | null) {
+    if (!it) return;
+    const i = this.world.interactables.indexOf(it);
+    if (i >= 0) this.world.interactables.splice(i, 1);
+  }
+
+  /** the day starts: chow call, then the warning, then the wall */
+  private beginDay() {
+    if (this.stage !== "intro") return;
+    this.stage = "chow";
+    this.doorUnlocked = false;
+    this.cellTarget = 0;
+    this.setObjective("Duty 1 — Chow", ["Get to the mess hall", "Eat your dinner"]);
+    this.ui({ hint: "WASD to move · Mouse to look · E to interact" });
+    this.later(8000, () => this.ui({ hint: null }));
+    this.later(5200, () => this.openCell());
+  }
+
+  private openCell() {
+    if (this.stage !== "chow") return;
+    this.doorUnlocked = true;
+    this.cellTarget = 1;
+    this.audio.lockUnlock(this.world.lockPos);
+    this.later(320, () => this.audio.doorOpen(this.world.doorPos, 0.9));
+    this.notice("Chow call. Your door buzzes open.");
+    this.later(900, () => {
+      if (this.stage !== "chow") return;
+      this.trayIt = this.addIt({
+        pos: this.world.trayPos.clone().setY(0.9),
+        radius: 1.7,
+        label: "Eat your dinner",
+        action: () => void this.eatDinner(),
+        minDot: 0.2,
+      });
+      this.markerTo(this.world.trayPos.clone().setY(0));
+    });
+  }
+
+  private async eatDinner() {
+    if (this.stage !== "chow" || this.eating) return;
+    this.eating = true;
+    this.delIt(this.trayIt);
+    this.trayIt = null;
+    this.markerTo(null);
+    this.markStep(0, true);
+    this.ui({ subtitle: { who: "CELL BLOCK C", text: "Cold beans, a heel of bread. You eat like it's the last meal you'll get." } });
+    for (let i = 0; i < 6; i++) this.later(420 + i * 470, () => this.audio.click(this.world.trayPos));
+    await this.sleep(3.4);
+    if (this.stage !== "chow") return;
+    this.ui({ subtitle: null });
+    this.markStep(1, true);
+    void this.guardWarns();
+  }
+
+  /** the cop crosses the hall and leans on the table */
+  private async guardWarns() {
+    this.stage = "warn";
+    this.markerTo(null);
+    const g = this.dinnerGuard;
+    g.root.visible = true;
+    g.blob.visible = true;
+    g.setPosition(-1.6, 0, 12.6, -Math.PI / 2);
+    this.audio.keys(new THREE.Vector3(-2.2, 1.0, 12.0), 0.6);
+    await g.walk([
+      { x: -3.4, z: 9.6 },
+      { x: -4.5, z: 7.1, face: 0 },
+    ], 1.3);
+    if (this.stage !== "warn") return;
+    g.faceToward(this.pos.x, this.pos.z);
+    g.lookTarget = this.camera.position.clone();
+    g.talking = true;
+    const l1 = "Five minutes, inmate. Then I want you back behind that door.";
+    this.ui({ subtitle: { who: "GUARD", text: l1 } });
+    this.audio.speak(l1);
+    await this.sleep(3.9);
+    if (this.stage !== "warn") return;
+    const l2 = "And whatever you're doing in that bathroom tonight, do it quiet. I hear one bang out of your cell, I'm coming in.";
+    this.ui({ subtitle: { who: "GUARD", text: l2 } });
+    this.audio.speak(l2);
+    await this.sleep(6.4);
+    if (this.stage !== "warn") return;
+    this.ui({ subtitle: null });
+    g.talking = false;
+    g.lookTarget = null;
+    this.audio.keys(new THREE.Vector3(-4.6, 1.0, 7.4), 0.5);
+    void g.walk([{ x: -3.0, z: 12.4 }, { x: 1.0, z: 13.4 }], 1.25).then(() => {
+      if (this.stage === "dig") g.root.visible = false;
+    });
+    this.startDuty2();
+  }
+
+  private startDuty2() {
+    this.stage = "dig";
+    this.setObjective("Duty 2 — The wall", ["Get in the cell bathroom", "Close the door behind you", "Dig through the back wall"]);
+    this.notice("Back to the cell. Use the bathroom — and shut the door.");
+    this.later(2600, () => {
+      if (this.stage !== "dig") return;
+      this.markerTo(new THREE.Vector3(0.2, 0, -3.45));
+    });
+    this.bathIt = this.addIt({
+      pos: new THREE.Vector3(0.02, 1.3, -3.45),
+      radius: 1.7,
+      label: "Close the bathroom door",
+      action: () => this.toggleBathDoor(),
+      minDot: 0.1,
+    });
+    this.digIt = this.addIt({
+      pos: this.world.digWall.center.clone().add(new THREE.Vector3(0, 0, 0.42)),
+      radius: 1.5,
+      label: "Dig the wall",
+      action: () => undefined,
+      minDot: 0.45,
+      hold: true,
+    });
+    const g = this.patrolGuard;
+    g.root.visible = true;
+    g.blob.visible = true;
+    g.setPosition(3.4, 0, 1.5, -Math.PI / 2);
+    g.speed = 1.15;
+    g.setPath([
+      { x: 3.4, z: 1.5, wait: 3.2 },
+      { x: -3.2, z: 1.7, wait: 2.4 },
+      { x: 0.4, z: 2.9, wait: 3.0 },
+      { x: 5.2, z: 1.4, wait: 1.6 },
+    ], true);
+  }
+
+  private toggleBathDoor() {
+    if (this.stage !== "dig") return;
+    const closing = this.bathVal > 0.4;
+    this.bathTarget = closing ? 0 : 1;
+    this.audio.click(new THREE.Vector3(0.2, 1.2, -3.45));
+    if (closing) {
+      this.later(420, () => {
+        this.audio.doorShut(new THREE.Vector3(0.2, 1.1, -3.45));
+        this.markStep(1, true);
+        if (this.digSite.progress > 0) this.notice("Door shut. Whatever you're doing in here, do it quiet.");
+      });
+    } else {
+      this.later(420, () => this.audio.doorOpen(new THREE.Vector3(0.2, 1.1, -3.45), 0.8));
+      this.markStep(1, false);
+    }
+  }
+
+  private useCellDoor() {
+    if (!this.doorUnlocked) {
+      this.audio.rattle();
+      this.notice("Locked. You can't leave the cell yet.");
+      return;
+    }
+    this.cellTarget = this.cellTarget > 0.5 ? 0 : 1;
+    if (this.cellTarget) {
+      this.audio.keys(this.world.lockPos, 0.7);
+      this.audio.doorOpen(this.world.doorPos, 1.0);
+    } else {
+      this.audio.doorOpen(this.world.doorPos, 1.0);
+      this.later(900, () => this.audio.slam(this.world.doorPos));
+    }
+  }
+
+  /** per-frame duty logic: markers, prompts, digging, patrol, the bust */
+  private updateDuties(dt: number) {
+    /* doors (the cutscene drives the cell door itself) */
+    if (this.stage !== "intro") {
+      this.cellVal += (this.cellTarget - this.cellVal) * Math.min(1, dt * 3.2);
+      this.world.setDoor(this.cellVal * 1.72);
+    }
+    this.bathVal += (this.bathTarget - this.bathVal) * Math.min(1, dt * 4.5);
+    this.world.setBathDoor(this.bathVal);
+
+    if (this.marker.visible) {
+      const k = 1 + Math.sin(this.time * 3.1) * 0.07;
+      this.markerRing.scale.setScalar(k);
+      this.markerRing.rotation.z = this.time * 0.6;
+    }
+
+    const inBath = this.pos.x > 0.28 && this.pos.z < -3.0;
+    const doorShut = this.bathVal < 0.15;
+
+    if (this.stage === "dig") {
+      if (this.doorIt) {
+        this.doorIt.label = this.doorUnlocked
+          ? this.cellTarget > 0.5 ? "Close the cell door" : "Open the cell door"
+          : "Try the cell door";
+      }
+      if (this.bathIt) this.bathIt.label = doorShut ? "Open the bathroom door" : "Close the bathroom door";
+      if (inBath) this.markStep(0, true);
+      if (this.digIt) {
+        this.digIt.label = this.digSite.complete
+          ? "You're through"
+          : doorShut ? "Dig the wall" : "Shut the door before you dig";
+        // the wall is only within reach from inside the room
+        this.digIt.radius = inBath ? 1.5 : -1;
+      }
+
+      /* --- digging --- */
+      const want = inBath && doorShut && !this.digSite.complete && this.keys.has("KeyE") && this.promptCur === this.digIt;
+      this.digging = want;
+      if (this.digging) {
+        this.markerTo(null);
+        this.noise = Math.min(1.25, this.noise + dt * 0.075);
+        // do not let him press his face into the tiles: ease him back so the
+        // arms have room to swing without going through the wall
+        const face = -4.575;
+        const gap = this.pos.z - face;
+        if (gap < 0.8) this.pos.z += (0.8 - gap) * Math.min(1, dt * 5);
+        this.hands.setReach(Math.min(1, (this.pos.z - face - 0.3) / 0.5));
+      } else {
+        this.noise = Math.max(0, this.noise - dt * 0.026);
+      }
+      this.hands.setGrime(this.digSite.progress);
+
+      /* --- the guard on the landing hears it --- */
+      const g = this.patrolGuard;
+      const near = Math.hypot(g.root.position.x - this.pos.x, g.root.position.z - this.pos.z);
+      const open = this.bathVal > 0.22;
+      if (this.noise >= 1 && this.patrolState === "hall") void this.dispatchPatrol();
+      if (this.patrolState === "checking" && (this.digging || open)) this.bust();
+      else if (this.patrolState === "coming" && open && near < 5) this.bust();
+      else if (this.patrolState === "coming" && this.digging && near < 2.4) this.bust();
+    }
+
+    this.digSite.update(dt);
+    this.hands.update(dt, this.digging ? 1 : 0);
+
+    /* --- HUD (throttled) --- */
+    this.hudT -= dt;
+    if (this.hudT <= 0) {
+      this.hudT = 0.1;
+      const showDig = this.stage === "dig" && (this.digSite.progress > 0 || this.digging) && !this.digSite.complete;
+      this.ui({ dig: showDig ? { p: this.digSite.progress, noise: this.noise, on: this.digging } : null });
+    }
+  }
+
+  private async dispatchPatrol() {
+    if (this.patrolState !== "hall" || this.stage !== "dig") return;
+    this.patrolState = "coming";
+    this.noise = 0.45;
+    const g = this.patrolGuard;
+    g.lookTarget = null;
+    this.notice("Boots on the landing. Someone heard that.");
+    this.audio.keys(this.world.lockPos.clone().setY(1), 0.8);
+    // he lets himself into the cell block
+    if (this.cellVal < 0.4) {
+      this.cellTarget = 1;
+      this.audio.lockUnlock(this.world.lockPos);
+      await this.sleep(0.55);
+      if (this.stage !== "dig") return;
+      this.audio.doorOpen(this.world.doorPos, 0.9);
+      await this.sleep(0.5);
+      if (this.stage !== "dig") return;
+    }
+    await g.walk([
+      { x: 0.8, z: 0.5 },
+      { x: 0.15, z: -1.75 },
+      { x: -0.05, z: -3.42, face: Math.PI / 2 },
+    ], 1.9);
+    if (this.stage !== "dig") return;
+    this.patrolState = "checking";
+    this.audio.heartbeat(true, 88, 0.42);
+    g.lookTarget = new THREE.Vector3(0.6, 1.1, -3.9);
+    this.audio.slam(new THREE.Vector3(0.2, 1.15, -3.45));
+    this.notice("A fist on the bathroom door. \"Everything alright in there?\"");
+    await this.sleep(3.4);
+    if (this.stage !== "dig") return;
+    g.lookTarget = null;
+    this.patrolState = "leaving";
+    this.audio.heartbeat(false);
+    this.notice("");
+    await g.walk([
+      { x: 0.15, z: -1.6 },
+      { x: 0.9, z: 0.9 },
+      { x: 2.6, z: 1.5 },
+    ], 1.25);
+    if (this.stage !== "dig") return;
+    this.patrolState = "hall";
+    g.setPath([
+      { x: 3.4, z: 1.5, wait: 3.2 },
+      { x: -3.2, z: 1.7, wait: 2.4 },
+      { x: 0.4, z: 2.9, wait: 3.0 },
+      { x: 5.2, z: 1.4, wait: 1.6 },
+    ], true);
+  }
+
+  /* ------------------------------ the bust ------------------------------ */
+
+  private bust() {
+    if (this.stage === "caught") return;
+    this.stage = "caught";
+    this.digging = false;
+    this.keys.clear();
+    this.ui({ dig: null, objective: null });
+    this.hudT = 0.2;
+    this.objTitle = "";
+    void this.caughtSeq();
+  }
+
+  private async caughtSeq() {
+    const a = this.audio;
+    this.markerTo(null);
+    this.delIt(this.bathIt);
+    this.delIt(this.digIt);
+    this.ui({ prompt: null, subtitle: null });
+
+    /* 1 — the room goes red */
+    a.heartbeat(true, 128, 0.9);
+    a.sting();
+    a.setMuffle(7000, 0.4);
+    this.lookAt = new THREE.Vector3(0.2, 1.5, -3.3);
+    void this.tween(1.15, (k) => (this.alarm = Math.min(1, k * 1.25)), easeOut);
+
+    /* 2 — boots, and they come at him */
+    const target = new THREE.Vector3(this.pos.x, 0, this.pos.z);
+    // where they pull up: an arm's length away, on the side of the doorway
+    const from = new THREE.Vector3(0.2, 0, -3.05);
+    const dir = new THREE.Vector3(target.x - from.x, 0, target.z - from.z);
+    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+    dir.normalize();
+    const stop2 = new THREE.Vector3(target.x - dir.x * 0.68, 0, target.z - dir.z * 0.68);
+
+    const cg = this.catchGuard;
+    cg.root.visible = true;
+    cg.blob.visible = true;
+    cg.setPosition(0.6, 0, 1.1, Math.PI);
+    cg.setPath([], false);
+
+    a.bootrush(10, 0.15);
+    // the door gets kicked in
+    this.later(260, () => {
+      if (this.stage !== "caught") return;
+      this.bathTarget = 1;
+      this.audio.slam(new THREE.Vector3(0.2, 1.15, -3.45));
+      this.audio.crumble(new THREE.Vector3(0.2, 1.2, -3.45));
+      this.shake = 1.4;
+    });
+    await this.sleep(0.75);
+    if (this.stage !== "caught") return;
+
+    // if he is already at the door he only has a metre to cover
+    const already = this.patrolGuard.root.position.z < -2.4;
+    const face = Math.atan2(target.x - stop2.x, target.z - stop2.z);
+    const p1 = this.patrolGuard.walk(already
+      ? [{ x: stop2.x, z: stop2.z, face }]
+      : [
+          { x: 0.7, z: -1.4 },
+          { x: 0.3, z: -3.2 },
+          { x: stop2.x, z: stop2.z, face },
+        ], 3.3);
+    // shoulder to shoulder rather than stacked on the same spot
+    const perp = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(0.42);
+    const stop2b = new THREE.Vector3(stop2.x + perp.x, 0, stop2.z + perp.z);
+    const p2 = cg.walk([
+      { x: 0.6, z: 0.7 },
+      { x: 0.3, z: -1.9 },
+      { x: stop2b.x, z: stop2b.z },
+    ], 3.1);
+    this.patrolGuard.speed = 3.3;
+    cg.speed = 3.1;
+    this.noise = 0;
+    await Promise.race([p1, p2]);
+    if (this.stage !== "caught") return;
+    await this.sleep(0.1);
+    if (this.stage !== "caught") return;
+    void this.jumpscare();
+  }
+
+  private async jumpscare() {
+    const a = this.audio;
+    // whoever got to him first is the one in his face
+    const d1 = this.patrolGuard.root.position.distanceTo(this.camera.position);
+    const d2 = this.catchGuard.root.position.distanceTo(this.camera.position);
+    const g = d2 < d1 ? this.catchGuard : this.patrolGuard;
+    this.catchGuard.speed = 0;
+    this.patrolGuard.speed = 0;
+    // face to face, filling the frame
+    const head = new THREE.Vector3();
+    g.headP.getWorldPosition(head);
+    this.lookAt = head.clone();
+    g.talking = true;
+    g.lookTarget = this.camera.position.clone();
+    g.faceToward(this.camera.position.x, this.camera.position.z);
+    this.alarm = 1;
+    this.jump = 1;
+    this.shake = 2.6;
+    a.scream();
+    a.heartbeat(false);
+    // lunge the last half metre
+    const lungeFrom = g.root.position.clone();
+    const lungeDir = new THREE.Vector3(this.camera.position.x - lungeFrom.x, 0, this.camera.position.z - lungeFrom.z);
+    if (lungeDir.lengthSq() < 0.001) lungeDir.set(0, 0, -1);
+    lungeDir.normalize();
+    const headNow = this.lookAt;
+    await this.tween(0.26, (k) => {
+      g.root.position.copy(lungeFrom).addScaledVector(lungeDir, 0.42 * k);
+      this.shake = 2.6 * (1 - k * 0.45);
+      g.root.updateMatrixWorld(true);
+      if (headNow) g.headP.getWorldPosition(headNow);
+    }, linear);
+    // hold the scream, then let the world go black
+    await this.sleep(1.15);
+    this.ui({ jump: 0 });
+    this.jump = 0;
+    a.setMaster(0.55, 2.4);
+    a.drone(6.0, 0.07);
+    a.setMuffle(320, 3.0);
+    await this.tween(5.2, (k) => (this.fade = k * k), easeInOut);
+    this.ui({ caught: true });
   }
 
   /* ================================================================ */
@@ -779,12 +1326,15 @@ export class Game {
     this.farFlag += dt;
 
     // player
-    if (this.mode === "standing" && (this.phase === "play" || this.phase === "timecard")) this.movePlayer(dt);
+    if (this.mode === "standing" && (this.phase === "play" || this.phase === "timecard") && this.stage !== "caught") {
+      this.movePlayer(dt);
+    }
+    this.updateDuties(dt);
     this.updateCamera(dt);
     this.updateInteraction(dt);
 
     // a passing guard warns you away from the bars
-    if (this.phase === "play") {
+    if (this.phase === "play" && this.stage !== "caught" && this.cellVal < 0.4) {
       this.doorCool -= dt;
       if (this.pos.z > -1.0) this.nearDoor += dt;
       else this.nearDoor = Math.max(0, this.nearDoor - dt * 2);
@@ -830,6 +1380,11 @@ export class Game {
     }
     u.uBeat.value = beat * (this.phase === "play" ? 0 : 0.7);
     u.uVignette.value = this.phase === "play" ? 0.5 : 0.62;
+    u.uAlarm.value = this.alarm;
+    u.uJump.value = this.jump;
+    this.alarm = Math.max(0, this.alarm - dt * 0.15 * (this.stage === "caught" ? 0 : 1));
+    this.jump = Math.max(0, this.jump - dt * 2.2);
+    this.shake = Math.max(0, this.shake - dt * 2.6);
     u.uLidLight.value = this.world.cellLightLevel * 0.5 + 0.25;
   }
 
@@ -917,8 +1472,25 @@ export class Game {
       const bobY = Math.sin(this.bob) * 0.022;
       const bobX = Math.cos(this.bob * 0.5) * 0.012;
       cam.up.set(0, 1, 0);
-      cam.position.set(this.pos.x, 1.68 + bobY + Math.sin(this.time * 1.2) * 0.002, this.pos.z);
-      cam.rotation.set(this.pitch, this.yaw, bobX * 0.15, "YXZ");
+      const sh = this.shake;
+      const sx = sh > 0 ? (Math.random() - 0.5) * sh * 0.035 : 0;
+      const sy = sh > 0 ? (Math.random() - 0.5) * sh * 0.035 : 0;
+      cam.position.set(this.pos.x + sx, 1.68 + bobY + sy + Math.sin(this.time * 1.2) * 0.002, this.pos.z);
+      // forced look (the bust turns his head for him)
+      if (this.lookAt) {
+        const dx = this.lookAt.x - cam.position.x;
+        const dy = this.lookAt.y - cam.position.y;
+        const dz = this.lookAt.z - cam.position.z;
+        const ty = Math.atan2(-dx, -dz);
+        const tp = Math.atan2(dy, Math.hypot(dx, dz));
+        let d = ty - this.yaw;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        const k = Math.min(1, dt * 7);
+        this.yaw += d * k;
+        this.pitch += (tp - this.pitch) * k;
+      }
+      cam.rotation.set(this.pitch, this.yaw, bobX * 0.15 + (sh > 0 ? (Math.random() - 0.5) * sh * 0.05 : 0), "YXZ");
     }
     void dt;
   }
@@ -927,7 +1499,7 @@ export class Game {
     if (this.phase !== "play") {
       if (this.promptCur) {
         this.promptCur = null;
-        this.ui({ prompt: null });
+        this.ui({ prompt: null, promptHold: false });
       }
       return;
     }
@@ -950,7 +1522,7 @@ export class Game {
     }
     if (best !== this.promptCur) {
       this.promptCur = best;
-      this.ui({ prompt: best ? best.label : null });
+      this.ui({ prompt: best ? best.label : null, promptHold: !!best?.hold });
     }
   }
 }

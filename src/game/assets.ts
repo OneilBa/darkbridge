@@ -778,6 +778,9 @@ export interface Assets {
     uniformInmate: THREE.MeshStandardMaterial;
     uniformGuard: THREE.MeshStandardMaterial;
     pantsGuard: THREE.MeshStandardMaterial;
+    concrete: THREE.MeshStandardMaterial;
+    concreteDark: THREE.MeshStandardMaterial;
+    rubble: THREE.MeshStandardMaterial;
   };
   tex: {
     skin: THREE.Texture;
@@ -858,6 +861,11 @@ export function buildAssets(maxAniso: number): Assets {
   const uniformInmate = std({ map: orangeW.map, bumpMap: orangeW.bump, bumpScale: 0.8, roughness: 0.9 });
   const uniformGuard = std({ map: navyW.map, bumpMap: navyW.bump, bumpScale: 0.8, roughness: 0.88 });
   const pantsGuard = std({ map: pantsW.map, bumpMap: pantsW.bump, bumpScale: 0.8, roughness: 0.9 });
+  // raw concrete behind the bathroom tile (the face you break through) and the
+  // cool near-black of the void inside the wall
+  const concrete = std({ map: wall.map, bumpMap: wall.bump, bumpScale: 1.6, color: 0x8d8a80, roughness: 1, metalness: 0 });
+  const concreteDark = std({ map: wall.map, bumpMap: wall.bump, bumpScale: 2.2, color: 0x2b2a28, roughness: 1, metalness: 0 });
+  const rubble = std({ color: 0x9c968a, roughness: 0.96, metalness: 0.02, flatShading: true });
 
   const posters = [0, 1, 2, 3, 4].map((k) => toTex(makePoster(k), true, false));
   const photo = toTex(makeFamilyPhoto(), true, false);
@@ -868,7 +876,7 @@ export function buildAssets(maxAniso: number): Assets {
       wallUp, wallLow, wallHall, wallHallLow, ceiling, floorCell, floorHall, bars, steel, steelBright, frame,
       mattress, sheet, blanket, blanketSolid, blanketGrey, pillow, wood: woodM, plastic, plasticWhite, porcelain, tile: tileM, mirror,
       lamp, black, rubber, paper, orange, yellow, curtain, water, sky: skyM, tvScreen: tv, blob, ao,
-      uniformInmate, uniformGuard, pantsGuard,
+      uniformInmate, uniformGuard, pantsGuard, concrete, concreteDark, rubble,
     },
     tex: {
       skin: skinT.map,

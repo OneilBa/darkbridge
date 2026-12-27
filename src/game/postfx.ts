@@ -17,6 +17,8 @@ const FinalShader = {
     uBeat: { value: 0 },
     uExposure: { value: 1 },
     uLidLight: { value: 0.4 },
+    uAlarm: { value: 0 },
+    uJump: { value: 0 },
     uRes: { value: new THREE.Vector2(1, 1) },
   },
   vertexShader: /* glsl */ `
@@ -28,7 +30,7 @@ const FinalShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uTime, uOpen, uBlur, uFade, uVignette, uGrain, uBeat, uExposure, uLidLight;
+    uniform float uTime, uOpen, uBlur, uFade, uVignette, uGrain, uBeat, uExposure, uLidLight, uAlarm, uJump;
     uniform vec2 uRes;
     varying vec2 vUv;
 
@@ -93,6 +95,18 @@ const FinalShader = {
       // vignette (pulses with the heartbeat)
       float v = smoothstep(0.95, 0.28, length(c * vec2(1.15, 1.0)));
       col *= mix(1.0, v, clamp(uVignette + uBeat * 0.25, 0.0, 1.0));
+
+      // ---- the bust: the room bleeds red from the edges in ----
+      float rv = smoothstep(0.98, 0.15, length(c * vec2(1.06, 1.0)));
+      float pulse = 0.84 + 0.16 * sin(uTime * 10.5);
+      col = mix(col, col * vec3(1.3, 0.46, 0.46), uAlarm * 0.85);
+      col += vec3(0.78, 0.045, 0.055) * pow(1.0 - rv, 2.1) * uAlarm * 1.15 * pulse;
+      float lum2 = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(col, vec3(lum2 * 0.5, lum2 * 0.06, lum2 * 0.07), uAlarm * 0.55);
+
+      // ---- jumpscare flash ----
+      col = mix(col, vec3(1.0, 0.93, 0.9), uJump * 0.5);
+      col += uJump * 0.12 * (0.5 + 0.5 * sin(uTime * 70.0));
 
       // grain
       float n = hash(uv * uRes + fract(uTime) * 91.7);

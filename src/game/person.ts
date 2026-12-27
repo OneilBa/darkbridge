@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Assets } from "./assets";
+import {
+  Shape, Key, surface, torsoSurface, torsoBand, torsoPoint, neckSurface,
+  upperArmSurface, forearmSurface, thighSurface, shinSurface, handSurface,
+} from "./anatomy";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -260,6 +264,13 @@ function ellipsoid(x: number, y: number, z: number, sx: number, sy: number, sz: 
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+/** 1-D gaussian bump */
+const gm = (v: number, c: number, s: number) => Math.exp(-((v - c) * (v - c)) / (2 * s * s));
+/** smooth 0..1 ramp */
+const rmp = (a: number, b: number, v: number) => {
+  const k = clamp01((v - a) / (b - a));
+  return k * k * (3 - 2 * k);
+};
 const smooth = (a: number, b: number, v: number) => {
   const k = clamp01((v - a) / (b - a));
   return k * k * (3 - 2 * k);
@@ -580,92 +591,74 @@ function buildRig(o: PersonOpts): Rig {
   const bodySeg = hi ? 28 : 16;
   const limbSeg = hi ? 18 : 12;
 
-  /* ---------------- torso (shirt) ---------------- */
-  const belly = 1 + (variant === 2 ? 0.12 : variant === 0 ? -0.04 : 0);
-  const shoulderW = 1 + (variant === 0 ? 0.02 : variant === 2 ? -0.02 : 0);
-  const torsoRings: Ring[] = [
-    { t: -0.115, a: 0.126, b: 0.082, sq: 0.85 },
-    { t: -0.05, a: 0.145, b: 0.094, sq: 0.85 },
-    { t: 0.03, a: 0.152 * belly, b: 0.1 * belly, sq: 0.85 },
-    { t: 0.12, a: 0.147 * belly, b: 0.098 * belly, sq: 0.85, cb: 0.003 },
-    { t: 0.22, a: 0.161, b: 0.106, sq: 0.85, cb: 0.004 },
-    { t: 0.31, a: 0.178, b: 0.114, sq: 0.88, cb: 0.003 },
-    { t: 0.385, a: 0.186 * shoulderW, b: 0.114, sq: 0.9 },
-    { t: 0.43, a: 0.19 * shoulderW, b: 0.107, sq: 0.93 },
-    { t: 0.462, a: 0.158 * shoulderW, b: 0.096, sq: 1 },
-    { t: 0.492, a: 0.107, b: 0.086, sq: 1 },
-    { t: 0.512, a: 0.082, b: 0.072, sq: 1 },
-  ];
-  const torsoParts: PartList[] = [P(loftY(torsoRings, bodySeg, true, true), "shirt")];
+  /* ---------------- trunk ---------------- */
+  const shape: Shape = {
+    build: (o.build ?? 1) * (guard ? 1.03 : 1),
+    belly: variant === 2 ? 1.09 : variant === 0 ? 0.97 : 1,
+    muscle: guard ? 0.9 : variant === 2 ? 0.25 : 0.62,
+    variant,
+  };
+  const qt: "high" | "low" = hi ? "high" : "low";
+  const limbBase = { detail: qt, muscle: shape.muscle, build: 1 };
 
-  // trapezius fill between the neck and the shoulders
-  const trap: Part[] = [];
-  for (const s of [-1, 1]) {
-    trap.push(...ellipsoid(s * 0.1 * shoulderW, SHOULDER_Y - 0.012, -0.005, 0.075, 0.03, 0.062, 0, 0, s * -0.18, hi));
-  }
-  torsoParts.push(P(list(trap), "shirt"));
+  const torsoParts: PartList[] = [];
+  // the jumpsuit is built on the body, so chest and shoulders read through it
+  torsoParts.push(P(torsoSurface(shape, qt, "shirt"), "shirt"));
+  torsoParts.push(P(torsoBand(shape, 0.468, 0.503, 0.007, qt), guard ? "collar" : "shirt"));
 
-  /* collar + closure details */
-  const collarRings: Ring[] = [
-    { t: 0.5, a: 0.086, b: 0.075, sq: 1 },
-    { t: 0.532, a: 0.079, b: 0.069, sq: 1 },
-  ];
-  torsoParts.push(P(loftY(collarRings, limbSeg, false, false), guard ? "collar" : "shirt"));
+  const frontZ = (y: number, off = 0) => torsoPoint(shape, y, Math.PI / 2, off)[1];
 
   if (guard) {
     // button placket down the chest
-    torsoParts.push(P(list(box(0.022, 0.36, 0.012, 0, 0.3, 0.111)), "gear"));
-    // shoulder patches
-    for (const s of [-1, 1]) torsoParts.push(P(list(ellipsoid(s * 0.176 * shoulderW, 0.4, 0.045, 0.03, 0.035, 0.012, 0, 0, 0, false)), "patch"));
-    // badge + name tag
-    torsoParts.push(P(list(box(0.036, 0.045, 0.008, -0.105, 0.35, 0.112, 0, 0, 0.02)), "metal"));
-    torsoParts.push(P(list(box(0.05, 0.016, 0.006, 0.1, 0.375, 0.111)), "patch"));
-  } else {
-    // chest pocket + seams, inmate jumpsuit
-    if ((o.top ?? "orange") === "orange") {
-      torsoParts.push(P(list(box(0.075, 0.058, 0.006, -0.075, 0.3, 0.111, 0, 0, 0.015)), "shirt"));
-      torsoParts.push(P(list(box(0.078, 0.017, 0.004, -0.075, 0.27, 0.114, 0, 0, 0.015)), "patch"));
-      torsoParts.push(P(list(box(0.07, 0.014, 0.004, -0.075, 0.328, 0.114, 0, 0, 0.015)), "patch"));
-    }
+    torsoParts.push(P(torsoBand(shape, 0.12, 0.468, 0.007, qt, 0.2, Math.PI / 2 - 0.1), "gear"));
+    void frontZ;
+    // badge and name tag sit on the shell
+    const [bx, bz] = torsoPoint(shape, 0.352, Math.PI / 2 + 0.34, 0.004);
+    torsoParts.push(P(list(box(0.034, 0.042, 0.008, bx, 0.352, bz, 0, 0, -0.06)), "metal"));
+    const [nx, nz] = torsoPoint(shape, 0.378, Math.PI / 2 - 0.3, 0.004);
+    torsoParts.push(P(list(box(0.05, 0.016, 0.006, nx, 0.378, nz)), "patch"));
+  } else if ((o.top ?? "orange") === "orange") {
+    // chest pocket + stitch line
+    const [px, pz] = torsoPoint(shape, 0.315, Math.PI / 2 + 0.38, 0.003);
+    torsoParts.push(P(list(box(0.072, 0.056, 0.006, px, 0.315, pz, 0, 0.32, 0.02)), "shirt"));
+    torsoParts.push(P(list(box(0.076, 0.013, 0.004, px, 0.286, pz + 0.002, 0, 0.32, 0.02)), "patch"));
   }
 
   /* belt */
   if (guard) {
-    const beltRings: Ring[] = [
-      { t: 0.028, a: 0.156, b: 0.103, sq: 0.85 },
-      { t: 0.062, a: 0.155, b: 0.102, sq: 0.85 },
-    ];
-    torsoParts.push(P(loftY(beltRings, bodySeg), "gear"));
+    torsoParts.push(P(torsoBand(shape, -0.005, 0.034, 0.014, qt), "gear"));
     const gear: Part[] = [
-      [new THREE.BoxGeometry(0.05, 0.048, 0.032), M(0.0, 0.045, 0.108)],
-      [new THREE.BoxGeometry(0.036, 0.062, 0.03), M(0.095, 0.03, 0.093, 1, 1, 1, 0, 0.25, 0)],
-      [new THREE.BoxGeometry(0.03, 0.075, 0.03), M(-0.1, 0.025, 0.088, 1, 1, 1, 0, -0.3, 0)],
-      [new THREE.BoxGeometry(0.022, 0.055, 0.026), M(0.13, 0.02, 0.07, 1, 1, 1, 0, 0.5, 0)],
+      [new THREE.BoxGeometry(0.05, 0.046, 0.03), M(0.0, 0.014, frontZ(0.014, 0.02))],
+      [new THREE.BoxGeometry(0.034, 0.06, 0.028), M(0.098, 0.0, frontZ(0.0, 0.01), 1, 1, 1, 0, 0.5, 0)],
+      [new THREE.BoxGeometry(0.028, 0.072, 0.028), M(-0.102, -0.004, frontZ(0.0, 0.012), 1, 1, 1, 0, -0.5, 0)],
+      [new THREE.BoxGeometry(0.02, 0.05, 0.024), M(0.142, -0.01, frontZ(-0.01, 0.008), 1, 1, 1, 0, 1.1, 0)],
     ];
     torsoParts.push(P(list(gear), "gear"));
-    const metal: Part[] = [
-      [new THREE.BoxGeometry(0.026, 0.026, 0.006), M(0.0, 0.045, 0.126)],
-    ];
-    torsoParts.push(P(list(metal), "metal"));
-    // duty belt ring + keys
-    torsoParts.push(P(list(ellipsoid(-0.152, 0.0, 0.06, 0.011, 0.011, 0.005, 0, 0, 0, false)), "metal"));
+    torsoParts.push(P(list([[new THREE.BoxGeometry(0.026, 0.026, 0.006), M(0.0, 0.014, frontZ(0.014, 0.038))]]), "metal"));
+    torsoParts.push(P(list(ellipsoid(-0.15, -0.03, 0.06, 0.011, 0.011, 0.005, 0, 0, 0, false)), "metal"));
   } else {
-    const beltRings: Ring[] = [
-      { t: 0.0, a: 0.152 * belly, b: 0.099 * belly, sq: 0.85 },
-      { t: 0.028, a: 0.15 * belly, b: 0.098 * belly, sq: 0.85 },
-    ];
-    torsoParts.push(P(loftY(beltRings, bodySeg), "pants"));
+    torsoParts.push(P(torsoBand(shape, -0.03, 0.004, 0.012, qt), "pants"));
   }
 
-  /* ---------------- pelvis (pants) ---------------- */
-  const pelvisRings: Ring[] = [
-    { t: -0.19, a: 0.088, b: 0.076, sq: 1 },
-    { t: -0.155, a: 0.132, b: 0.093, sq: 0.9 },
-    { t: -0.1, a: 0.15, b: 0.1, sq: 0.85 },
-    { t: -0.035, a: 0.153, b: 0.1, sq: 0.85 },
-    { t: 0.02, a: 0.15, b: 0.098, sq: 0.85 },
+  /* ---------------- pelvis / seat ---------------- */
+  const pb = shape.belly;
+  const pelvisKeys: Key[] = [
+    { y: -0.205, a: 0.082 * pb, b: 0.074 * pb, sq: 1 },
+    { y: -0.175, a: 0.112 * pb, b: 0.09 * pb, sq: 0.98 },
+    { y: -0.14, a: 0.128 * pb, b: 0.097 * pb, sq: 0.96 },
+    { y: -0.08, a: 0.144 * pb, b: 0.101 * pb, sq: 0.94 },
+    { y: -0.02, a: 0.147 * pb, b: 0.1 * pb, sq: 0.94 },
+    { y: 0.005, a: 0.144 * pb, b: 0.098 * pb, sq: 0.94 },
   ];
-  torsoParts.push(P(loftY(pelvisRings, bodySeg, false, true), "pants"));
+  torsoParts.push(P(surface(pelvisKeys, {
+    steps: hi ? 16 : 9, segs: bodySeg, capStart: true,
+    mod: (y, ang) => {
+      // glutes
+      const back = -Math.sin(ang);
+      return gm(back, 0.85, 0.55) * rmp(-0.2, -0.1, y) * (1 - rmp(-0.09, -0.02, y)) * 0.013
+        + gm(Math.abs(Math.cos(ang)), 1, 0.4) * rmp(-0.2, -0.12, y) * 0.005;
+    },
+  }), "pants"));
 
   /* ---------------- head ---------------- */
   const headParts: PartList[] = [];
@@ -673,13 +666,7 @@ function buildRig(o: PersonOpts): Rig {
   skinHead.push([headGeometry(hi, variant), M(0, 0, 0)]);
 
   // neck: from inside the torso up under the jaw
-  const neckRings: Ring[] = [
-    { t: -0.14, a: 0.06, b: 0.056, cb: -0.012 },
-    { t: -0.07, a: 0.053, b: 0.05, cb: -0.014 },
-    { t: 0.0, a: 0.047, b: 0.047, cb: -0.016 },
-    { t: 0.045, a: 0.043, b: 0.044, cb: -0.018 },
-  ];
-  skinHead.push([loftY(neckRings, limbSeg, false, false), M(0, 0, 0)]);
+  skinHead.push([neckSurface(qt), M(0, 0, 0)]);
 
   // ears
   for (const s of [-1, 1]) {
@@ -701,8 +688,8 @@ function buildRig(o: PersonOpts): Rig {
   const wings: Part[] = [];
   wings.push(...ellipsoid(0, 0.0658, fz(0, 0.0658) + 0.0006, 0.0076, 0.0074, 0.0056, 0, 0, 0, hi));
   for (const s of [-1, 1]) {
-    const wx = s * 0.0138;
-    wings.push(...ellipsoid(wx, 0.0528, fz(wx, 0.0528) - 0.0046, 0.0064, 0.0062, 0.0064, 0, 0, 0, hi));
+    const wx = s * 0.0106;
+    wings.push(...ellipsoid(wx, 0.0596, fz(wx, 0.0596) - 0.0042, 0.0052, 0.005, 0.0052, 0, 0, 0, hi));
   }
   headParts.push(P(list(wings), "skin"));
 
@@ -824,116 +811,53 @@ function buildRig(o: PersonOpts): Rig {
   }
 
   /* ---------------- arms ---------------- */
-  const sleeveRings: Ring[] = [
-    { t: 0.02, a: 0.04, b: 0.042, sq: 1 },
-    { t: -0.02, a: 0.049, b: 0.05, sq: 1 },
-    { t: -0.09, a: 0.0475, b: 0.0485, sq: 1 },
-    { t: -0.19, a: 0.0425, b: 0.0435, sq: 1 },
-    { t: -0.285, a: 0.0385, b: 0.0395, sq: 1 },
-  ];
   const armParts: PartList[] = [];
-  armParts.push(P(list(ellipsoid(-0.004, -0.012, 0, 0.05, 0.078, 0.054, 0, 0, 0.06, hi)), "shirt"));
+  const FORELEN = 0.265;
   if (guard) {
-    armParts.push(P(loftY(sleeveRings, limbSeg, false, false), "shirt"));
-    // cuff
-    armParts.push(P(loftY([{ t: -0.283, a: 0.0405, b: 0.0415 }, { t: -0.3, a: 0.0405, b: 0.0415 }], limbSeg), "shirt"));
+    // long sleeve over a defined arm: the deltoid and forearm still read
+    armParts.push(P(upperArmSurface({ ...limbBase, kind: "cloth", from: 0.062 }, UARM), "shirt"));
+    armParts.push(P(upperArmSurface({ ...limbBase, kind: "cloth", from: -UARM + 0.01, to: -UARM - 0.014, grow: 0.015 }, UARM), "shirt"));
   } else {
-    // short sleeve, rolled cuff
-    const shortSleeve: Ring[] = [
-      { t: 0.02, a: 0.04, b: 0.042, sq: 1 },
-      { t: -0.02, a: 0.049, b: 0.05, sq: 1 },
-      { t: -0.095, a: 0.049, b: 0.05, sq: 1 },
-    ];
-    armParts.push(P(loftY(shortSleeve, limbSeg, false, false), "shirt"));
-    armParts.push(P(loftY([{ t: -0.093, a: 0.0545, b: 0.0555 }, { t: -0.112, a: 0.053, b: 0.054 }], limbSeg), "shirt"));
+    // bare, shaped upper arm with a short sleeve and rolled hem
+    armParts.push(P(upperArmSurface({ ...limbBase, kind: "skin" }, UARM), "skin"));
+    armParts.push(P(upperArmSurface({ ...limbBase, kind: "cloth", from: 0.062, to: -0.085 }, UARM), "shirt"));
+    armParts.push(P(upperArmSurface({ ...limbBase, kind: "cloth", from: -0.078, to: -0.108, grow: 0.016 }, UARM), "shirt"));
   }
 
   /* forearm + hand */
   const foreParts: PartList[] = [];
-  const foreRings: Ring[] = [
-    { t: 0.0, a: 0.039, b: 0.04, sq: 1 },
-    { t: -0.04, a: 0.0415, b: 0.0435, sq: 1 },
-    { t: -0.1, a: 0.0355, b: 0.037, sq: 1 },
-    { t: -0.17, a: 0.0285, b: 0.03, sq: 1 },
-    { t: -0.24, a: 0.0235, b: 0.026, sq: 1 },
-    { t: -0.265, a: 0.0225, b: 0.026, sq: 1 },
-  ];
+  foreParts.push(P(forearmSurface({ ...limbBase, kind: guard ? "cloth" : "skin" }, FORELEN), guard ? "shirt" : "skin"));
   if (guard) {
-    // long sleeve down to the wrist
-    const sleeveFore: Ring[] = [
-      { t: 0.005, a: 0.042, b: 0.043, sq: 1 },
-      { t: -0.06, a: 0.038, b: 0.039, sq: 1 },
-      { t: -0.17, a: 0.030, b: 0.0315, sq: 1 },
-      { t: -0.25, a: 0.0255, b: 0.028, sq: 1 },
-    ];
-    foreParts.push(P(loftY(sleeveFore, limbSeg, false, false), "shirt"));
-    foreParts.push(P(loftY([{ t: -0.248, a: 0.0265, b: 0.029 }, { t: -0.262, a: 0.0255, b: 0.028 }], limbSeg), "shirt"));
-  } else {
-    foreParts.push(P(loftY(foreRings, limbSeg, true, false), "skin"));
+    foreParts.push(P(forearmSurface({ ...limbBase, kind: "cloth", from: -0.244, to: -FORELEN - 0.012, grow: 0.015 }, FORELEN), "shirt"));
   }
-
   // elbow joint filler (keeps the joint closed when the arm bends)
-  foreParts.push(P(list(ellipsoid(0, -0.004, 0, 0.0385, 0.04, 0.04, 0, 0, 0, hi)), guard ? "shirt" : "skin"));
+  foreParts.push(P(list(ellipsoid(0, -0.006, 0, 0.03, 0.032, 0.032, 0, 0, 0, hi)), guard ? "shirt" : "skin"));
 
-  // hand: palm + fingers + thumb, built around the wrist at y = -0.265
-  const handParts: Part[] = [];
-  const wristY = -0.265;
-  const fingerSegments = hi ? 2 : 1;
-  const palmRings: Ring[] = [
-    { t: wristY, a: 0.0225, b: 0.026, sq: 0.9 },
-    { t: wristY - 0.012, a: 0.028, b: 0.017, sq: 0.8 },
-    { t: wristY - 0.055, a: 0.036, b: 0.016, sq: 0.75 },
-    { t: wristY - 0.082, a: 0.038, b: 0.0145, sq: 0.75 },
-    { t: wristY - 0.093, a: 0.034, b: 0.013, sq: 0.8 },
-  ];
-  handParts.push([loftY(palmRings, hi ? 14 : 10, true, true), M(0, 0, 0)]);
-  // fingers
-  const fingerX = [-0.0235, -0.008, 0.008, 0.0235];
-  const fingerLen = [0.055, 0.062, 0.06, 0.048];
-  for (let f = 0; f < 4; f++) {
-    const x = fingerX[f];
-    const base = new THREE.Vector3(x, wristY - 0.088, 0.0);
-    const mid = new THREE.Vector3(x * 1.05, wristY - 0.088 - fingerLen[f] * 0.55, 0.004);
-    const tip = new THREE.Vector3(x * 1.1, wristY - 0.088 - fingerLen[f], 0.012);
-    if (fingerSegments === 2) {
-      handParts.push(...capsuleBetween(base, mid, 0.0072));
-      handParts.push(...capsuleBetween(mid, tip, 0.0063));
-    } else {
-      handParts.push(...capsuleBetween(base, tip, 0.0068));
-    }
-  }
-  // thumb
-  handParts.push(...capsuleBetween(new THREE.Vector3(-0.03, wristY - 0.03, 0.008), new THREE.Vector3(-0.042, wristY - 0.062, 0.024), 0.0088));
-  handParts.push(...capsuleBetween(new THREE.Vector3(-0.042, wristY - 0.062, 0.024), new THREE.Vector3(-0.046, wristY - 0.085, 0.033), 0.0074));
-  foreParts.push(P(list(handParts), "skin"));
+  // hand: wrist at y = -FORELEN
+  const wristY = -FORELEN;
+  const capMeshGeo = (va: THREE.Vector3, vb: THREE.Vector3, r: number) => {
+    const part = capsuleBetween(va, vb, r, hi ? 8 : 6, 2)[0];
+    const geo = part[0].clone();
+    geo.applyMatrix4(part[1]);
+    return geo;
+  };
+  const hand = handSurface(qt, capMeshGeo);
+  const handBits: Part[] = [[hand.palm, new THREE.Matrix4()]];
+  for (const hp of hand.parts) handBits.push([hp.geo, hp.m]);
+  const handGeo = list(handBits);
+  // palms face the thighs, thumbs forward – the way a person actually stands
+  handGeo.rotateY(0.8);
+  handGeo.translate(0.028, wristY, 0);
+  foreParts.push(P(handGeo, "skin"));
 
   /* ---------------- legs ---------------- */
-  const thighRings: Ring[] = [
-    { t: 0.055, a: 0.088, b: 0.093, sq: 0.95 },
-    { t: 0.0, a: 0.085, b: 0.09, sq: 0.95 },
-    { t: -0.1, a: 0.079, b: 0.083, sq: 0.95 },
-    { t: -0.22, a: 0.069, b: 0.073, sq: 1 },
-    { t: -0.34, a: 0.060, b: 0.063, sq: 1 },
-    { t: -0.42, a: 0.056, b: 0.058, sq: 1 },
-    { t: -0.44, a: 0.054, b: 0.056, sq: 1 },
+  const thighParts: PartList[] = [
+    P(thighSurface({ ...limbBase, kind: "cloth" }, THIGH), "pants"),
   ];
-  const thighParts: PartList[] = [P(loftY(thighRings, limbSeg, true, false), "pants")];
-  // baggy fabric folds
-  thighParts.push(P(loftY([
-    { t: -0.16, a: 0.073, b: 0.077, sq: 0.95 },
-    { t: -0.2, a: 0.075, b: 0.079, sq: 0.95 },
-  ], limbSeg), "pants"));
-
-  const shinRings: Ring[] = [
-    { t: 0.01, a: 0.0535, b: 0.0555, sq: 1 },
-    { t: -0.05, a: 0.056, b: 0.058, sq: 1, cb: -0.004 },
-    { t: -0.13, a: 0.05, b: 0.052, sq: 1, cb: -0.003 },
-    { t: -0.24, a: 0.04, b: 0.043, sq: 1 },
-    { t: -0.36, a: 0.032, b: 0.036, sq: 1 },
-    { t: -0.43, a: 0.03, b: 0.034, sq: 1 },
+  const SHIN_LEN = 0.43;
+  const shinParts: PartList[] = [
+    P(shinSurface({ ...limbBase, kind: "cloth", from: 0.075 }, SHIN_LEN), "pants"),
   ];
-  const shinParts: PartList[] = [P(loftY(shinRings, limbSeg, false, false), "pants")];
-  shinParts.push(P(list(ellipsoid(0, 0.002, 0, 0.0545, 0.0555, 0.056, 0, 0, 0, hi)), "pants"));
 
   /* boot / sneaker */
   const footParts: PartList[] = [];
