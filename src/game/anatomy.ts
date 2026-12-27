@@ -201,8 +201,8 @@ const TORSO_KEYS = (s: Shape): Key[] => {
   const belly = s.belly;
   const wide = s.variant === 0 ? 1.02 : s.variant === 2 ? 0.98 : 1;
   return [
-    { y: -0.145, a: 0.118 * b, b: 0.082 * b, sq: 0.86 },
-    { y: -0.1, a: 0.126 * b, b: 0.088 * b, sq: 0.88 },
+    { y: -0.145, a: 0.104 * b, b: 0.076 * b, sq: 0.86 },
+    { y: -0.1, a: 0.119 * b, b: 0.086 * b, sq: 0.88 },
     { y: -0.04, a: 0.128 * b * belly, b: 0.091 * b * belly, sq: 0.88 },
     { y: 0.02, a: 0.124 * b * belly, b: 0.09 * b * belly, sq: 0.88, cb: 0.002 },
     { y: 0.09, a: 0.124 * b * belly, b: 0.091 * b * belly, sq: 0.88, cb: 0.003 },
@@ -293,7 +293,7 @@ export function torsoSurface(s: Shape, detail: "high" | "low", kind: "skin" | "s
     segs: hi ? 46 : 18,
     from: -0.15,
     to: keys[keys.length - 1].y,
-    capStart: true,
+    capStart: false,
     capEnd: true,
     mod: (y, ang) => torsoMuscle(y, ang, s) * damp + grow,
   });

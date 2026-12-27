@@ -641,13 +641,14 @@ function buildRig(o: PersonOpts): Rig {
   }
 
   /* ---------------- pelvis / seat ---------------- */
+  const pb = shape.belly;
   const pelvisKeys: Key[] = [
-    { y: -0.205, a: 0.08, b: 0.072, sq: 1 },
-    { y: -0.175, a: 0.106, b: 0.086, sq: 0.98 },
-    { y: -0.14, a: 0.12, b: 0.092, sq: 0.96 },
-    { y: -0.08, a: 0.129, b: 0.094, sq: 0.94 },
-    { y: -0.02, a: 0.131, b: 0.093, sq: 0.94 },
-    { y: 0.01, a: 0.128, b: 0.091, sq: 0.94 },
+    { y: -0.205, a: 0.082 * pb, b: 0.074 * pb, sq: 1 },
+    { y: -0.175, a: 0.112 * pb, b: 0.09 * pb, sq: 0.98 },
+    { y: -0.14, a: 0.128 * pb, b: 0.097 * pb, sq: 0.96 },
+    { y: -0.08, a: 0.144 * pb, b: 0.101 * pb, sq: 0.94 },
+    { y: -0.02, a: 0.147 * pb, b: 0.1 * pb, sq: 0.94 },
+    { y: 0.005, a: 0.144 * pb, b: 0.098 * pb, sq: 0.94 },
   ];
   torsoParts.push(P(surface(pelvisKeys, {
     steps: hi ? 16 : 9, segs: bodySeg, capStart: true,
