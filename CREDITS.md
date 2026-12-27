@@ -17,3 +17,8 @@ no other modification was made.
 
 **Mixamo** (Adobe) — the animation clips and the skeleton convention the whole
 cast is retargeted onto.
+
+**Mixamo "Walking" motion** (`Walking (1).fbx`, in the repository root) — the walk
+cycle every NPC now plays. `tools/bake-clips.mjs --walk="Walking (1).fbx"` retargets
+it onto the game rigs, strips its root motion and stores the ground speed it was
+authored for, so the feet stay planted at any walking pace.
